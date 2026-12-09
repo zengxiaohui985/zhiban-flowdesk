@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 660" role="img" aria-label="虚构示例材料">
+  <rect width="560" height="660" fill="#f3f5f8"/>
+  <rect x="60" y="28" width="440" height="604" rx="3" fill="#fff" stroke="#dce3ed"/>
+  <text x="280" y="100" text-anchor="middle" font-family="sans-serif" font-size="24" fill="#22324c">示例材料</text>
+  <text x="280" y="136" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#64748b">DEMO DOCUMENT</text>
+  <g stroke="#dce3ed"><path d="M100 174H460M100 236H460M100 298H460M100 360H460M100 422H460M100 484H460"/></g>
+  <g font-family="sans-serif" font-size="15" fill="#475569"><text x="110" y="210">申请人：演示人员</text><text x="110" y="272">材料名称：演示申请材料</text><text x="110" y="334">编号：DEMO-MATERIAL-001</text></g>
+  <text x="280" y="555" text-anchor="middle" font-family="sans-serif" font-size="18" fill="#8b9ab0">虚构示例 · 无真实业务数据</text>
+</svg>

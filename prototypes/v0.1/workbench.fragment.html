@@ -1,0 +1,407 @@
+<div id="personal-workbench-prototype" aria-label="工作台界面">
+  <style>
+    #personal-workbench-prototype { color-scheme: light dark; --wb-bg:light-dark(#f5f7fb,#111720); --wb-panel:light-dark(#ffffff,#1a2230); --wb-text:light-dark(#182333,#e7edf7); --wb-muted:light-dark(#596779,#aebbd0); --wb-line:light-dark(#dce3ed,#354154); --wb-brand:light-dark(#235cce,#91b7ff); --wb-brand-on:light-dark(#ffffff,#102341); --wb-soft:light-dark(#eaf1ff,#253858); --wb-good:light-dark(#177348,#8dd4aa); --wb-good-bg:light-dark(#ebf7ef,#20382c); --wb-warn:light-dark(#875516,#f0c88e); --wb-warn-bg:light-dark(#fff3dc,#3c3021); --wb-bad:light-dark(#b13337,#ffadb0); --wb-bad-bg:light-dark(#fff0f0,#42272d); --wb-space:16px; font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; color:var(--wb-text); }
+    #personal-workbench-prototype * { box-sizing:border-box; }
+    #personal-workbench-prototype [hidden] { display:none !important; }
+    #personal-workbench-prototype button, #personal-workbench-prototype input, #personal-workbench-prototype select { font:inherit; }
+    #personal-workbench-prototype button { cursor:pointer; }
+    #personal-workbench-prototype button:disabled { cursor:default; opacity:.55; }
+    #personal-workbench-prototype button:focus-visible, #personal-workbench-prototype input:focus-visible, #personal-workbench-prototype select:focus-visible, #personal-workbench-prototype summary:focus-visible { outline:3px solid var(--wb-brand); outline-offset:3px; }
+    #personal-workbench-prototype h1, #personal-workbench-prototype h2, #personal-workbench-prototype h3, #personal-workbench-prototype p { margin:0; }
+    #personal-workbench-prototype h1 { font-size:24px; font-weight:500; line-height:1.4; }
+    #personal-workbench-prototype h2 { font-size:16px; font-weight:500; }
+    #personal-workbench-prototype h3 { font-size:14px; font-weight:500; }
+    #personal-workbench-prototype .wb-product { background:var(--wb-bg); border:1px solid var(--wb-line); border-radius:12px; overflow:hidden; }
+    #personal-workbench-prototype .wb-top { background:var(--wb-panel); border-bottom:1px solid var(--wb-line); padding:16px 100px 16px 20px; display:flex; align-items:center; justify-content:space-between; gap:20px; flex-wrap:wrap; }
+    #personal-workbench-prototype .wb-brand { display:flex; align-items:center; gap:10px; }
+    #personal-workbench-prototype .wb-brandmark { display:grid; place-items:center; background:var(--wb-soft); color:var(--wb-brand); width:34px; height:34px; border-radius:9px; }
+    #personal-workbench-prototype .wb-brand strong { font-size:17px; font-weight:500; }
+    #personal-workbench-prototype .wb-muted { color:var(--wb-muted); }
+    #personal-workbench-prototype .wb-small { font-size:12px; }
+    #personal-workbench-prototype .wb-topcontrols { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    #personal-workbench-prototype .wb-envselect { width:132px; }
+    #personal-workbench-prototype .wb-shell { display:grid; grid-template-columns:174px minmax(0,1fr); }
+    #personal-workbench-prototype .wb-nav { background:var(--wb-panel); border-right:1px solid var(--wb-line); padding:18px 10px; display:flex; flex-direction:column; gap:20px; }
+    #personal-workbench-prototype .wb-navgroup { display:grid; gap:3px; }
+    #personal-workbench-prototype .wb-groupname { display:flex; align-items:center; gap:8px; font-weight:500; padding:5px 10px; }
+    #personal-workbench-prototype .wb-navitem { text-align:left; color:var(--wb-muted); border:0; background:transparent; padding:8px 10px 8px 34px; border-radius:6px; min-height:38px; width:100%; }
+    #personal-workbench-prototype .wb-navitem:hover { background:var(--wb-bg); color:var(--wb-text); }
+    #personal-workbench-prototype .wb-navitem[aria-current=page] { background:var(--wb-soft); color:var(--wb-brand); font-weight:500; }
+    #personal-workbench-prototype .wb-navfoot { border-top:1px solid var(--wb-line); padding-top:12px; display:grid; gap:3px; }
+    #personal-workbench-prototype .wb-navfoot .wb-navitem { padding-left:10px; display:flex; gap:8px; align-items:center; }
+    #personal-workbench-prototype .wb-main { min-width:0; padding:20px; display:grid; align-content:start; gap:var(--wb-space); }
+    #personal-workbench-prototype .wb-demo { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px; color:var(--wb-muted); }
+    #personal-workbench-prototype .wb-demo select { font-size:12px; min-height:30px; max-width:175px; }
+    #personal-workbench-prototype .wb-demo label { display:flex; gap:8px; align-items:center; white-space:nowrap; }
+    #personal-workbench-prototype .wb-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+    #personal-workbench-prototype .wb-heading p { margin-top:5px; color:var(--wb-muted); }
+    #personal-workbench-prototype .wb-crumb { font-size:12px; color:var(--wb-muted); margin-bottom:7px; }
+    #personal-workbench-prototype .wb-panel { background:var(--wb-panel); border:1px solid var(--wb-line); border-radius:9px; padding:var(--wb-space); min-width:0; }
+    #personal-workbench-prototype .wb-panelhead { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+    #personal-workbench-prototype .wb-form { display:grid; gap:14px; }
+    #personal-workbench-prototype .wb-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    #personal-workbench-prototype .wb-field { display:grid; gap:6px; min-width:0; }
+    #personal-workbench-prototype .wb-field label { font-weight:500; }
+    #personal-workbench-prototype input, #personal-workbench-prototype select { min-width:0; width:100%; min-height:38px; padding:7px 10px; border:1px solid var(--wb-line); border-radius:6px; background:var(--wb-panel); color:var(--wb-text); }
+    #personal-workbench-prototype .wb-actions { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+    #personal-workbench-prototype .wb-btn { display:inline-flex; justify-content:center; align-items:center; gap:6px; min-height:36px; padding:6px 12px; border:1px solid var(--wb-line); border-radius:6px; background:var(--wb-panel); color:var(--wb-text); text-decoration:none; }
+    #personal-workbench-prototype .wb-btn:hover { background:var(--wb-bg); }
+    #personal-workbench-prototype .wb-btn-primary { background:var(--wb-brand); color:var(--wb-brand-on); border-color:var(--wb-brand); }
+    #personal-workbench-prototype .wb-btn-primary:hover { background:var(--wb-brand); filter:brightness(.95); }
+    #personal-workbench-prototype .wb-link { border:0; background:transparent; color:var(--wb-brand); padding:3px 2px; min-height:32px; white-space:nowrap; }
+    #personal-workbench-prototype .wb-tag { display:inline-flex; align-items:center; gap:5px; border-radius:5px; padding:2px 7px; background:var(--wb-soft); color:var(--wb-brand); font-size:12px; white-space:nowrap; }
+    #personal-workbench-prototype .wb-tag.prod { background:var(--wb-warn-bg); color:var(--wb-warn); }
+    #personal-workbench-prototype .wb-tag.good { background:var(--wb-good-bg); color:var(--wb-good); }
+    #personal-workbench-prototype .wb-tag.bad { background:var(--wb-bad-bg); color:var(--wb-bad); }
+    #personal-workbench-prototype .wb-tag.quiet { background:var(--wb-bg); color:var(--wb-muted); }
+    #personal-workbench-prototype .wb-runline { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    #personal-workbench-prototype .wb-stepgrid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:12px; }
+    #personal-workbench-prototype .wb-step { display:flex; gap:7px; align-items:flex-start; min-width:0; }
+    #personal-workbench-prototype .wb-stepmark { display:grid; place-items:center; width:22px; height:22px; flex-shrink:0; border:1px solid var(--wb-line); color:var(--wb-muted); border-radius:50%; font-size:12px; }
+    #personal-workbench-prototype .wb-step[data-status=done] .wb-stepmark { color:var(--wb-good); background:var(--wb-good-bg); border-color:transparent; }
+    #personal-workbench-prototype .wb-step[data-status=running] .wb-stepmark { color:var(--wb-brand); background:var(--wb-soft); border-color:var(--wb-brand); }
+    #personal-workbench-prototype .wb-step[data-status=failed] .wb-stepmark { color:var(--wb-bad); background:var(--wb-bad-bg); border-color:transparent; }
+    #personal-workbench-prototype .wb-step small { display:block; font-size:12px; color:var(--wb-muted); }
+    #personal-workbench-prototype .wb-step strong { font-weight:500; }
+    #personal-workbench-prototype .wb-notice { background:var(--wb-soft); color:var(--wb-text); border-radius:6px; padding:10px 12px; font-size:13px; }
+    #personal-workbench-prototype .wb-notice.warning { background:var(--wb-warn-bg); }
+    #personal-workbench-prototype .wb-notice.error { background:var(--wb-bad-bg); }
+    #personal-workbench-prototype .wb-connection { display:flex; gap:7px; flex-wrap:wrap; align-items:center; color:var(--wb-muted); font-size:12px; }
+    #personal-workbench-prototype .wb-data { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px 14px; margin:0; }
+    #personal-workbench-prototype .wb-data dt { color:var(--wb-muted); font-size:12px; margin-bottom:3px; }
+    #personal-workbench-prototype .wb-data dd { margin:0; overflow-wrap:anywhere; }
+    #personal-workbench-prototype .wb-tablewrap { overflow-x:auto; }
+    #personal-workbench-prototype .wb-table { width:100%; border-collapse:collapse; text-align:left; font-size:13px; }
+    #personal-workbench-prototype .wb-table th { color:var(--wb-muted); font-weight:400; background:var(--wb-bg); }
+    #personal-workbench-prototype .wb-table th, #personal-workbench-prototype .wb-table td { padding:10px; border-bottom:1px solid var(--wb-line); vertical-align:top; }
+    #personal-workbench-prototype .wb-table tr:last-child td { border-bottom:0; }
+    #personal-workbench-prototype .wb-table .wb-actions { gap:9px; }
+    #personal-workbench-prototype .wb-filetitle { display:flex; align-items:center; gap:8px; }
+    #personal-workbench-prototype .wb-filetitle svg { flex-shrink:0; color:var(--wb-muted); }
+    #personal-workbench-prototype .wb-empty { padding:25px 12px; text-align:center; color:var(--wb-muted); }
+    #personal-workbench-prototype .wb-preview { margin-top:14px; border-top:1px solid var(--wb-line); padding-top:14px; }
+    #personal-workbench-prototype .wb-document { background:var(--wb-bg); border:1px solid var(--wb-line); border-radius:5px; padding:22px; display:grid; gap:14px; max-width:480px; margin:12px auto 0; text-align:center; }
+    #personal-workbench-prototype .wb-document hr { width:100%; border:0; border-top:1px solid var(--wb-line); margin:0; }
+    #personal-workbench-prototype .wb-logs { margin-top:13px; padding-top:12px; border-top:1px solid var(--wb-line); }
+    #personal-workbench-prototype .wb-logs ol { padding-left:20px; margin:7px 0 0; }
+    #personal-workbench-prototype .wb-logs li { padding:3px 0; color:var(--wb-muted); font-size:12px; overflow-wrap:anywhere; }
+    #personal-workbench-prototype .wb-timeline { list-style:none; margin:0; padding:0; display:grid; gap:14px; }
+    #personal-workbench-prototype .wb-timeline li { display:flex; gap:12px; align-items:flex-start; }
+    #personal-workbench-prototype .wb-timeline time { color:var(--wb-muted); font-size:12px; min-width:44px; }
+    #personal-workbench-prototype .wb-configrows { display:grid; gap:12px; }
+    #personal-workbench-prototype .wb-configrow { display:grid; grid-template-columns:1fr 1fr auto; align-items:center; gap:12px; padding:12px 0; border-bottom:1px solid var(--wb-line); }
+    #personal-workbench-prototype .wb-configrow:last-child { border-bottom:0; }
+    #personal-workbench-prototype .wb-message { min-height:20px; color:var(--wb-good); font-size:12px; overflow-wrap:anywhere; }
+    #personal-workbench-prototype .wb-mode { display:flex; gap:7px; flex-wrap:wrap; }
+    #personal-workbench-prototype .wb-mode button[aria-pressed=true] { background:var(--wb-soft); color:var(--wb-brand); border-color:var(--wb-brand); }
+    #personal-workbench-prototype .wb-note { margin-top:8px; color:var(--wb-muted); font-size:12px; }
+    #personal-workbench-prototype .wb-resulttitle { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    #personal-workbench-prototype .wb-frozen { color:var(--wb-muted); font-size:12px; }
+    #personal-workbench-prototype svg { width:16px; height:16px; vertical-align:middle; }
+    @media (max-width:720px) {
+      #personal-workbench-prototype .wb-shell { grid-template-columns:1fr; }
+      #personal-workbench-prototype .wb-nav { border-right:0; border-bottom:1px solid var(--wb-line); display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; padding:12px; }
+      #personal-workbench-prototype .wb-groupname { padding:4px; font-size:13px; gap:5px; }
+      #personal-workbench-prototype .wb-navitem { padding:7px 6px; min-height:36px; font-size:12px; }
+      #personal-workbench-prototype .wb-navfoot { grid-column:1 / -1; display:flex; border-top:1px solid var(--wb-line); gap:12px; padding-top:8px; }
+      #personal-workbench-prototype .wb-navfoot .wb-navitem { width:auto; }
+      #personal-workbench-prototype .wb-main { padding:14px; }
+      #personal-workbench-prototype .wb-top { padding:16px 16px; }
+      #personal-workbench-prototype .wb-topcontrols { width:100%; }
+      #personal-workbench-prototype .wb-top .wb-brand { padding-right:85px; }
+      #personal-workbench-prototype .wb-data { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    }
+    @media (max-width:420px) {
+      #personal-workbench-prototype .wb-groupname svg { display:none; }
+      #personal-workbench-prototype .wb-fields, #personal-workbench-prototype .wb-data { grid-template-columns:1fr; }
+      #personal-workbench-prototype .wb-stepgrid { grid-template-columns:1fr; }
+      #personal-workbench-prototype .wb-configrow { grid-template-columns:1fr; }
+      #personal-workbench-prototype .wb-table { min-width:440px; }
+      #personal-workbench-prototype input, #personal-workbench-prototype select { font-size:16px; }
+      #personal-workbench-prototype .wb-btn, #personal-workbench-prototype .wb-link { min-height:40px; }
+    }
+    @media (prefers-reduced-motion:no-preference) {
+      #personal-workbench-prototype .wb-btn, #personal-workbench-prototype .wb-navitem { transition:background-color .15s ease,color .15s ease; }
+    }
+    @media (pointer:coarse) {
+      #personal-workbench-prototype button, #personal-workbench-prototype input, #personal-workbench-prototype select { min-height:44px; }
+    }
+  </style>
+  <section class="wb-product" aria-label="个人工作台交互原型">
+    <header class="wb-top">
+      <div class="wb-brand"><span class="wb-brandmark"><i data-lucide="panels-top-left" aria-hidden="true"></i></span><div><strong>个人工作台</strong><div class="wb-muted wb-small">业务工具 · 自动执行</div></div></div>
+      <div class="wb-topcontrols"><label for="wb-environment" class="wb-small wb-muted">工作环境</label><select id="wb-environment" class="wb-envselect"><option value="test">测试环境</option><option value="prod">正式环境</option></select><span id="wb-env-tag" class="wb-tag">测试环境</span></div>
+    </header>
+    <div class="wb-shell">
+      <nav class="wb-nav" id="wb-navigation" aria-label="业务功能导航"></nav>
+      <main class="wb-main" id="wb-main">
+        <div class="wb-demo"><span>交互原型 · 全部为虚构示例 · 未连接业务接口</span><label>演示场景<select id="wb-scenario" aria-label="演示场景"><option value="normal">正常完成</option><option value="partial">关联查询超时</option><option value="auth">获取凭证失败</option></select></label></div>
+        <div id="wb-content"></div>
+        <div id="wb-announcement" class="wb-message" role="status" aria-live="polite"></div>
+      </main>
+    </div>
+  </section>
+  <script>
+  (() => {
+    const root = document.getElementById('personal-workbench-prototype');
+    const content = root.querySelector('#wb-content');
+    const modules = [
+      {name:'办件库',icon:'folder-search',items:[['case','办件查询'],['case-files','办件材料'],['case-trace','审批轨迹']]},
+      {name:'证照库',icon:'contact-round',items:[['cert','证照查询'],['cert-view','证照查看与下载'],['cert-related','办件关联证照']]},
+      {name:'出生一件事',icon:'baby',items:[['hukou','户籍核验'],['eligibility','资格预检'],['birth-query','申请查询']]}
+    ];
+    const tools = {
+      case:{module:'办件库',name:'办件查询',description:'输入一次办件号，自动汇总办件信息与材料。',action:'查询办件',kind:'case',steps:['获取访问凭证','查询办件信息','查询办件材料'],systems:['办件服务']},
+      'case-files':{module:'办件库',name:'办件材料',description:'自动关联材料清单，按需预览、下载。',action:'查询材料',kind:'files',steps:['获取访问凭证','关联办件信息','查询材料清单'],systems:['办件服务']},
+      'case-trace':{module:'办件库',name:'审批轨迹',description:'按办件号查看审批过程和当前节点。',action:'查询审批轨迹',kind:'trace',steps:['获取访问凭证','查询办件信息','查询审批过程'],systems:['办件服务']},
+      cert:{module:'证照库',name:'证照查询',description:'自动登录证照服务，汇总持有人可查询的证照。',action:'查询证照',kind:'cert',steps:['登录证照服务','检索持有人证照','整理可用证照'],systems:['证照服务']},
+      'cert-view':{module:'证照库',name:'证照查看与下载',description:'通过证照编号查询照面与可下载文件。',action:'查看证照',kind:'cert-view',steps:['登录证照服务','查询证照信息','获取文件清单'],systems:['证照服务']},
+      'cert-related':{module:'证照库',name:'办件关联证照',description:'按办件号自动查找已关联的证照。',action:'查询关联证照',kind:'cert-related',steps:['登录证照服务','查询关联关系','整理证照清单'],systems:['办件服务','证照服务']},
+      hukou:{module:'出生一件事',name:'户籍核验',description:'按人员信息核验，或使用已授权的出生业务上下文核验。',action:'开始户籍核验',kind:'hukou',steps:['准备核验凭证','查询户别信息','整理核验结果'],systems:['户籍服务']},
+      eligibility:{module:'出生一件事',name:'资格预检',description:'使用已授权的业务记录，自动汇总各项资格检查。',action:'开始资格预检',kind:'eligibility',steps:['校验授权上下文','查询资格项目','汇总预检结果'],systems:['出生业务','户籍服务']},
+      'birth-query':{module:'出生一件事',name:'申请查询',description:'查询出生业务申请信息、材料状态与当前进度。',action:'查询申请',kind:'birth',steps:['校验授权上下文','查询申请信息','查询办理进度'],systems:['出生业务']}
+    };
+    const envName = env => env === 'prod' ? '正式环境' : '测试环境';
+    const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const icon = name => `<i data-lucide="${name}" aria-hidden="true"></i>`;
+    const badge = (text,kind='') => `<span class="wb-tag ${kind}">${esc(text)}</span>`;
+    const envBadge = env => badge(envName(env),env === 'prod' ? 'prod' : '');
+    const saved = window.openai?.widgetState?.modelContent || {};
+    const state = {tool:tools[saved.tool] ? saved.tool:'case',env:saved.env === 'prod'?'prod':'test',view:'tool',mode:saved.mode === 'authorized'?'authorized':'person',scenario:'normal',run:null,preview:null,details:false,fileBusy:0,history:[],sequence:0,token:0,prodHukou:!!window.openai?.widgetState?.privateContent?.prodHukou,draft:{},message:''};
+    const appearance = {spacing:16,processExpanded:false};
+    let historyCounter=3;
+    const statuses={waiting:'等待',running:'执行中',done:'完成',failed:'失败',skipped:'未执行',cancelled:'已取消'};
+    const busy = () => state.run?.status === 'running' || state.fileBusy > 0;
+    const now = () => new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date());
+    const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
+    const defaultDraft = tool => {
+      const kind=tools[tool].kind;
+      if (kind==='cert') return {holderType:'个人',documentNo:'DEMO-ID-001'};
+      if (kind==='cert-view') return {certificateNo:'DEMO-CERT-001'};
+      if (kind==='hukou') return {personName:'演示人员甲',documentNo:'DEMO-ID-001',role:'父亲',record:'demo-a'};
+      if (kind==='eligibility') return {role:'母亲',record:'demo-a'};
+      return {applyNo:kind==='birth'?'DEMO-BIRTH-001':'DEMO-CASE-001'};
+    };
+    const currentDraft = () => state.draft[state.tool] || (state.draft[state.tool]=defaultDraft(state.tool));
+    const sampleFiles = kind => (kind==='cert'||kind==='cert-view'||kind==='cert-related' ? [
+      {id:'demo-cert-1',name:'演示证照照面.pdf',type:'PDF',source:'证照服务',size:'示例 · 240 KB',status:'ready'},
+      {id:'demo-cert-2',name:'演示证照图片.jpg',type:'JPG',source:'证照服务',size:'示例 · 186 KB',status:'ready'}
+    ] : [
+      {id:'demo-stuff-1',name:'演示申请材料.pdf',type:'PDF',source:'办件材料',size:'示例 · 320 KB',status:'ready'},
+      {id:'demo-stuff-2',name:'演示证明材料.jpg',type:'JPG',source:'办件材料',size:'示例 · 185 KB',status:'ready'},
+      {id:'demo-stuff-3',name:'演示关联证照.pdf',type:'PDF',source:'证照复用',size:'示例 · 240 KB',status:'ready'}
+    ]);
+    const systems = () => state.tool==='hukou' && state.mode==='authorized' ? ['出生业务','户籍服务'] : tools[state.tool].systems;
+    const missingConfig = () => state.env==='prod' && systems().includes('户籍服务') && !state.prodHukou;
+    const keepState = () => {
+      if (window.openai?.setWidgetState) window.openai.setWidgetState({modelContent:{tool:state.tool,env:state.env,mode:state.mode},privateContent:{prodHukou:state.prodHukou}}).catch(()=>{});
+    };
+    function announce(text) { state.message=text; root.querySelector('#wb-announcement').textContent=text; }
+    function refreshIcons() { if (globalThis.lucide) globalThis.lucide.createIcons({attrs:{width:16,height:16}}); }
+    function setInitialExample() {
+      const draft=defaultDraft(state.tool);
+      state.run={id:'demo-preview',tool:state.tool,env:state.env,mode:state.mode,inputs:draft,status:'success',time:'示例预览',steps:tools[state.tool].steps.map(name=>({name,status:'done'})),primary:true,secondary:true,files:sampleFiles(tools[state.tool].kind),logs:['示例快照；点击主按钮可体验一次完整自动执行。'],sample:true};
+      if(missingConfig()) state.run=null;
+    }
+    function buildNav() {
+      root.querySelector('#wb-navigation').innerHTML=modules.map(module=>`<div class="wb-navgroup"><div class="wb-groupname">${icon(module.icon)}${module.name}</div>${module.items.map(([id,name])=>`<button type="button" class="wb-navitem" data-tool="${id}" ${state.view==='tool' && state.tool===id?'aria-current="page"':''} ${busy()?'disabled':''}>${name}</button>`).join('')}</div>`).join('')+`<div class="wb-navfoot"><button type="button" class="wb-navitem" data-view="history" ${state.view==='history'?'aria-current="page"':''} ${busy()?'disabled':''}>${icon('history')}执行记录</button><button type="button" class="wb-navitem" data-view="settings" ${state.view==='settings'?'aria-current="page"':''} ${busy()?'disabled':''}>${icon('settings-2')}环境配置</button></div>`;
+    }
+    function field(key,label,value,placeholder='') {
+      return `<div class="wb-field"><label for="wb-${key}">${label}</label><input id="wb-${key}" name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" ${busy()?'disabled':''}></div>`;
+    }
+    function selectField(key,label,value,options) {
+      return `<div class="wb-field"><label for="wb-${key}">${label}</label><select id="wb-${key}" name="${key}" ${busy()?'disabled':''}>${options.map(([v,text])=>`<option value="${v}" ${v===value?'selected':''}>${text}</option>`).join('')}</select></div>`;
+    }
+    function fields() {
+      const d=currentDraft(), kind=tools[state.tool].kind;
+      if(kind==='cert') return selectField('holderType','持有人类型',d.holderType,[['个人','个人'],['企业','企业']])+field('documentNo',d.holderType==='企业'?'统一社会信用代码':'持有人证件号',d.documentNo);
+      if(kind==='cert-view') return field('certificateNo','证照编号',d.certificateNo);
+      if(kind==='hukou' && state.mode==='person') return field('personName','人员姓名',d.personName)+field('documentNo','证件号',d.documentNo);
+      if(kind==='eligibility' || (kind==='hukou' && state.mode==='authorized')) return selectField('role','当前业务角色',d.role,[['父亲','父亲'],['母亲','母亲']])+selectField('record','已授权业务记录',d.record,[['','请选择已授权记录'],['demo-a','演示记录 A · 已授权'],['demo-b','演示记录 B · 已授权']]);
+      return field('applyNo',kind==='birth'?'出生业务申请号':'办件号',d.applyNo);
+    }
+    function runStatus(run) {
+      const text={success:'查询完成',partial:'部分完成',failed:'执行失败',cancelled:'已取消',running:'正在执行'}[run.status];
+      return badge(run.sample?'示例快照':text,run.status==='partial'?'prod':run.status==='failed'?'bad':run.status==='success'?'good':'quiet');
+    }
+    function processPanel() {
+      const run=state.run;
+      if(!run) return `<section class="wb-panel"><div class="wb-runline"><h2>自动执行流程</h2>${badge('等待开始','quiet')}</div><div class="wb-stepgrid">${tools[state.tool].steps.map((name,i)=>`<div class="wb-step" data-status="waiting"><span class="wb-stepmark">${i+1}</span><div><strong>${name}</strong><small>等待</small></div></div>`).join('')}</div></section>`;
+      return `<section class="wb-panel" aria-label="自动执行流程"><div class="wb-runline"><div class="wb-resulttitle"><h2>自动执行流程</h2>${runStatus(run)}${envBadge(run.env)}</div><button type="button" class="wb-link" data-action="details" aria-expanded="${state.details}">${state.details?'收起执行详情':'查看执行详情'}</button></div><div class="wb-stepgrid">${run.steps.map((step,i)=>`<div class="wb-step" data-status="${step.status}"><span class="wb-stepmark">${step.status==='done'?'✓':step.status==='failed'?'!':i+1}</span><div><strong>${step.name}</strong><small>${statuses[step.status]}</small></div></div>`).join('')}</div>${state.details?`<div class="wb-logs"><div class="wb-small">${esc(run.time)} · ${esc(run.id)}${run.historical?' · 历史快照':''}</div><ol>${run.logs.map(log=>`<li>${esc(log)}</li>`).join('')}</ol></div>`:''}</section>`;
+    }
+    function detailsPanel() {
+      const run=state.run,kind=tools[state.tool].kind;
+      if(!run?.primary) return '';
+      let entries;
+      if(kind==='hukou') entries=[['核验模式',run.mode==='person'?'按人员核验':'按出生授权核验'],['核验对象',run.mode==='person'?run.inputs.personName:run.inputs.role],['户别信息','示例：本市家庭户'],['核验结论','示例：符合当前核验条件'],['关联信息','示例：已取得可用核验信息'],['查询环境',envName(run.env)]];
+      else if(kind==='birth') entries=[['申请号',run.inputs.applyNo],['申请事项','演示出生联办事项'],['申请状态','示例：办理中'],['当前角色','演示人员甲'],['材料情况','示例：材料齐全'],['查询环境',envName(run.env)]];
+      else if(kind==='cert'||kind==='cert-view'||kind==='cert-related') entries=[['查询依据',run.inputs.documentNo||run.inputs.certificateNo||run.inputs.applyNo],['持有人','演示人员甲'],['查询结果','示例：找到 2 份证照'],['证照状态','示例：有效'],['信息来源','演示证照服务'],['查询环境',envName(run.env)]];
+      else if(kind==='eligibility') entries=[['授权记录',run.inputs.record==='demo-b'?'演示记录 B':'演示记录 A'],['当前角色',run.inputs.role],['预检范围','婚姻、分娩、职保、银行卡'],['数据来源','演示出生业务与户籍服务'],['已完成检查',run.secondary?'示例：4 项':'示例：3 项'],['查询环境',envName(run.env)]];
+      else entries=[['办件号',run.inputs.applyNo],['事项名称','演示业务事项'],['办理状态','示例：办理中'],['申请对象','演示人员甲'],['受理部门','演示受理机构'],['查询环境',envName(run.env)]];
+      const title=kind==='hukou'?'户籍核验结果':kind.startsWith('cert')?'证照查询结果':kind==='eligibility'?'资格预检摘要':kind==='birth'?'申请基本信息':'办件基本信息';
+      return `<section class="wb-panel"><div class="wb-panelhead"><h2>${title}</h2>${badge('虚构数据','quiet')}</div><dl class="wb-data">${entries.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section>`;
+    }
+    function fileTable() {
+      const run=state.run,kind=tools[state.tool].kind;
+      const title=kind.startsWith('cert')?'证照文件':'办件材料';
+      const count=run.files.filter(f=>f.status==='downloaded').length;
+      return `<section class="wb-panel"><div class="wb-panelhead"><div class="wb-resulttitle"><h2>${title}</h2>${badge(`${run.files.length} 份`,'quiet')}</div><button type="button" class="wb-btn" data-action="download-all" ${state.fileBusy?'disabled':''}>${icon('download')}${state.fileBusy?`正在下载 ${count}/${run.files.length}`:'下载全部'}</button></div><div class="wb-tablewrap"><table class="wb-table"><thead><tr><th>材料名称</th><th>来源 / 大小</th><th>操作</th></tr></thead><tbody>${run.files.map(f=>`<tr><td><div class="wb-filetitle">${icon('file-text')}<span>${esc(f.name)}</span></div><span class="wb-small wb-muted">${f.type}${f.status==='downloaded'?' · 已完成模拟下载':f.status==='loading'?' · 正在获取文件':''}</span></td><td>${f.source}<div class="wb-small wb-muted">${f.size}</div></td><td><div class="wb-actions"><button type="button" class="wb-link" data-preview="${f.id}" ${state.fileBusy?'disabled':''}>预览</button><button type="button" class="wb-link" data-download="${f.id}" ${state.fileBusy?'disabled':''}>下载</button></div></td></tr>`).join('')}</tbody></table></div>${previewPanel()}<p class="wb-note">清单自动关联，文件在预览或下载时获取。</p></section>`;
+    }
+    function previewPanel() {
+      const file=state.preview;
+      if(!file) return '';
+      return `<div class="wb-preview"><div class="wb-panelhead"><h3>${esc(file.name)}</h3><button type="button" class="wb-link" data-action="close-preview">关闭预览</button></div><div class="wb-document"><h3>材料预览示意</h3><hr><p>演示文件 · ${esc(file.type)}</p><p class="wb-muted wb-small">此处展示文件内容。原型未读取真实材料。</p><hr><span class="wb-tag quiet">虚构示例</span></div></div>`;
+    }
+    function relatedResult() {
+      const run=state.run,kind=tools[state.tool].kind;
+      if(!run) return `<section class="wb-panel"><div class="wb-empty">填写条件并执行后，业务信息和关联结果会在这里汇总。</div></section>`;
+      const retryAction = action => run.historical ? '<button type="button" class="wb-link" data-action="reuse-current">复用参数开始新查询</button>' : `<button type="button" class="wb-link" data-action="${action}">${action==='retry-auth'?'重试获取凭证并继续查询':'仅重试失败查询'}</button>`;
+      if(run.status==='failed') return `<div class="wb-notice error" role="alert">获取访问凭证失败，后续查询尚未执行。${run.historical?' 当前为历史快照。':''}<div>${retryAction('retry-auth')}</div></div>`;
+      if(!run.secondary) {
+        if(run.status==='partial') return `<section class="wb-panel"><div class="wb-notice warning" role="alert">${kind==='eligibility'?'部分资格项目':kind==='hukou'?'关联核验信息':'关联信息'}查询超时，已取得的结果仍可查看。${run.historical?' 当前为历史快照。':''}<div>${retryAction('retry-related')}</div></div></section>`;
+        if(run.status==='cancelled') return `<div class="wb-notice warning">执行已取消，已取得的结果保留。</div>`;
+        if(run.status==='running') return `<section class="wb-panel"><div class="wb-empty">正在自动获取关联结果…</div></section>`;
+        return '';
+      }
+      if(['case','files','cert','cert-view','cert-related'].includes(kind)) return fileTable();
+      if(kind==='trace'||kind==='birth') return `<section class="wb-panel"><div class="wb-panelhead"><h2>${kind==='birth'?'申请进度':'审批轨迹'}</h2>${badge('示例','quiet')}</div><ol class="wb-timeline"><li><time>09:10</time><div>提交申请<div class="wb-small wb-muted">演示流程记录</div></div></li><li><time>09:24</time><div>受理完成<div class="wb-small wb-muted">演示受理机构</div></div></li><li><time>09:36</time><div>进入审核${badge('当前节点')}</div></li></ol></section>`;
+      if(kind==='eligibility') return `<section class="wb-panel"><div class="wb-panelhead"><h2>各项预检结果</h2>${badge('4 项示例','quiet')}</div><table class="wb-table"><thead><tr><th>检查项目</th><th>结果</th></tr></thead><tbody>${['婚姻信息','分娩信息','职保信息','银行卡信息'].map(x=>`<tr><td>${x}</td><td>${badge('示例：检查通过','good')}</td></tr>`).join('')}</tbody></table></section>`;
+      return `<section class="wb-panel"><div class="wb-panelhead"><h2>关联核验信息</h2>${badge('核验完成','good')}</div><dl class="wb-data"><div><dt>当前人员</dt><dd>示例：信息匹配</dd></div><div><dt>关联户别</dt><dd>示例：取得可用信息</dd></div><div><dt>结果适用范围</dt><dd>本次核验</dd></div></dl></section>`;
+    }
+    function toolPage() {
+      const tool=tools[state.tool],frozen=busy(),missing=missingConfig();
+      content.innerHTML=`<div style="display:grid;gap:var(--wb-space)"><div><div class="wb-crumb">${tool.module} / ${tool.name}</div><div class="wb-heading"><div><h1>${tool.name}</h1><p>${tool.description}</p></div>${badge('自动完成查询')}</div></div><section class="wb-panel"><form id="wb-tool-form" class="wb-form"><div class="wb-panelhead" style="margin-bottom:0"><h2>查询条件</h2>${envBadge(state.env)}</div>${tool.kind==='hukou'?`<div class="wb-mode" aria-label="户籍核验模式"><button class="wb-btn" type="button" data-mode="person" aria-pressed="${state.mode==='person'}" ${frozen?'disabled':''}>按人员核验</button><button class="wb-btn" type="button" data-mode="authorized" aria-pressed="${state.mode==='authorized'}" ${frozen?'disabled':''}>按出生授权核验</button></div>`:''}<div class="wb-fields">${fields()}</div>${(tool.kind==='hukou'&&state.mode==='authorized')||tool.kind==='eligibility'?'<p class="wb-small wb-muted">仅使用已完成授权的业务记录，授权上下文会自动带入本次核验。</p>':''}<div class="wb-connection"><span>关联服务</span>${systems().map(system=>badge(`${system} · ${envName(state.env)}`,missing&&system==='户籍服务'?'prod':'quiet')).join('')}</div>${missing?`<div class="wb-notice warning">户籍服务的正式环境尚未配置，本次流程暂不可执行。<button type="button" class="wb-link" data-view="settings">前往环境配置</button></div>`:''}<div id="wb-validation" role="alert" hidden></div><div class="wb-actions"><button type="submit" class="wb-btn wb-btn-primary" ${frozen||missing?'disabled':''}>${icon(frozen?'loader-circle':'play')}${frozen?'正在自动执行…':tool.action}</button>${state.run?.status==='running'?'<button type="button" class="wb-btn" data-action="cancel">取消执行</button>':''}<span class="wb-frozen">${frozen?'本次运行的环境和输入已固定':'鉴权、签名和参数传递自动处理'}</span></div></form></section>${processPanel()}${detailsPanel()}${relatedResult()}</div>`;
+    }
+    function historyPage() {
+      content.innerHTML=`<div style="display:grid;gap:var(--wb-space)"><div><div class="wb-crumb">工作台 / 执行记录</div><h1>执行记录</h1><p class="wb-muted">查看结果快照，或复用参数开始一次新查询。</p></div><section class="wb-panel"><div class="wb-tablewrap"><table class="wb-table"><thead><tr><th>功能 / 时间</th><th>环境</th><th>结果</th><th>操作</th></tr></thead><tbody>${state.history.map((r,index)=>`<tr><td>${tools[r.tool].name}<div class="wb-small wb-muted">${esc(r.time)}</div></td><td>${envBadge(r.env)}</td><td>${runStatus(r)}</td><td><div class="wb-actions"><button type="button" class="wb-link" data-history-view="${index}">查看结果</button><button type="button" class="wb-link" data-history-reuse="${index}">复用参数</button></div></td></tr>`).join('')}</tbody></table></div><p class="wb-note">复用参数只填入新草稿，点击查询后才会执行；每条记录保留原环境。</p></section></div>`;
+    }
+    function settingsPage() {
+      content.innerHTML=`<div style="display:grid;gap:var(--wb-space)"><div><div class="wb-crumb">工作台 / 环境配置</div><h1>环境配置</h1><p class="wb-muted">一个环境方案，统一对应各个业务系统。</p></div><section class="wb-panel"><div class="wb-panelhead"><h2>服务环境映射</h2>${badge('配置示意','quiet')}</div><div class="wb-tablewrap"><table class="wb-table"><thead><tr><th>关联服务</th><th>测试环境</th><th>正式环境</th><th>凭证处理</th></tr></thead><tbody>${['办件服务','证照服务','出生业务','户籍服务'].map(name=>`<tr><td>${name}</td><td>${badge('演示已配置','good')}</td><td>${badge(name==='户籍服务'&&!state.prodHukou?'待配置':'演示已配置',name==='户籍服务'&&!state.prodHukou?'prod':'good')}</td><td>自动获取 / 使用已授权上下文</td></tr>`).join('')}</tbody></table></div><div class="wb-configrows"><div class="wb-configrow"><div>户籍服务 · 正式环境<div class="wb-small wb-muted">演示配置缺失时的执行阻断</div></div><div>${badge(state.prodHukou?'演示配置已启用':'演示配置未启用',state.prodHukou?'good':'prod')}</div><button type="button" class="wb-btn" data-action="toggle-config">${state.prodHukou?'移除演示配置':'补齐演示配置'}</button></div></div></section><section class="wb-panel"><h2>执行约定</h2><div class="wb-configrows"><div class="wb-configrow"><div>同次执行固定环境</div><div class="wb-small wb-muted">关联步骤使用同一环境方案</div>${badge('默认启用','good')}</div><div class="wb-configrow"><div>文件按需获取</div><div class="wb-small wb-muted">预览、下载时自动关联材料</div>${badge('默认启用','good')}</div><div class="wb-configrow"><div>正式环境中的提交与签章</div><div class="wb-small wb-muted">规划为独立操作，执行前明确确认</div>${badge('后续接入','quiet')}</div></div></section></div>`;
+    }
+    function render() {
+      buildNav();
+      const selector=root.querySelector('#wb-environment');selector.value=state.env;selector.disabled=busy();
+      const tag=root.querySelector('#wb-env-tag');tag.textContent=envName(state.env);tag.className='wb-tag'+(state.env==='prod'?' prod':'');
+      root.querySelector('#wb-scenario').value=state.scenario;root.querySelector('#wb-scenario').disabled=busy();
+      root.querySelector('#wb-announcement').textContent=state.message;
+      if(state.view==='history') historyPage();else if(state.view==='settings') settingsPage();else toolPage();
+      refreshIcons();
+    }
+    function updateInput() { const form=root.querySelector('#wb-tool-form');if(form) state.draft[state.tool]={...currentDraft(),...Object.fromEntries(new FormData(form))}; }
+    function validateInput() {
+      const d=currentDraft();const required=(tools[state.tool].kind==='hukou'&&state.mode==='person')?['personName','documentNo']:tools[state.tool].kind==='hukou'||tools[state.tool].kind==='eligibility'?['role','record']:Object.keys(d);
+      if(required.some(key=>!String(d[key]||'').trim())) {
+        const el=root.querySelector('#wb-validation');el.hidden=false;el.className='wb-notice error';el.textContent='请填写完整查询条件；出生授权核验需要选择已授权业务记录。';return false;
+      }
+      return true;
+    }
+    function saveRecord(run) {
+      const copy=JSON.parse(JSON.stringify(run));copy.sample=false;copy.historical=true;
+      const existing=state.history.findIndex(x=>x.id===run.id);
+      if(existing>=0) state.history[existing]=copy; else state.history.unshift(copy);
+      state.history=state.history.slice(0,20);
+    }
+    function validToken(token) { return state.token===token && state.run?.status==='running'; }
+    async function execute(retry='') {
+      if(busy()||missingConfig()) return;
+      if(retry && (!state.run || state.run.historical)) return;
+      updateInput();
+      if(!validateInput()) return;
+      const token=++state.token;
+      let run=state.run;
+      if(!retry) {
+        run={id:`DEMO-RUN-${++historyCounter}`,tool:state.tool,env:state.env,mode:state.mode,inputs:{...currentDraft()},status:'running',time:now(),steps:tools[state.tool].steps.map(name=>({name,status:'waiting'})),primary:false,secondary:false,files:sampleFiles(tools[state.tool].kind),logs:[`固定本次环境：${envName(state.env)}；读取输入并准备自动执行。`],sample:false};
+        state.run=run;state.preview=null;
+      } else {
+        run.status='running';run.historical=false;run.sample=false;run.logs.push(retry==='related'?'只重新查询失败的关联信息，保留已完成结果。':'重新获取凭证，并继续未执行的查询。');
+        if(retry==='auth') run.steps.forEach(s=>s.status='waiting');
+      }
+      state.message='';render();
+      if(retry!=='related') {
+        run.steps[0].status='running';render();await sleep(380);if(!validToken(token))return;
+        if(state.scenario==='auth'&&!retry) {
+          run.steps[0].status='failed';run.steps[1].status='skipped';run.steps[2].status='skipped';run.status='failed';run.logs.push('演示：访问凭证获取失败，未开始后续查询。');state.details=true;saveRecord(run);render();announce('获取凭证失败，业务查询未执行。');return;
+        }
+        run.steps[0].status='done';run.logs.push('凭证准备完成，自动带入当前环境和本次操作。');run.steps[1].status='running';run.steps[2].status='running';render();await sleep(480);if(!validToken(token))return;
+        run.steps[1].status='done';run.primary=true;run.logs.push('主要业务信息查询完成，结果已保留。');render();
+      }
+      run.steps[2].status='running';render();await sleep(450);if(!validToken(token))return;
+      if(state.scenario==='partial'&&!retry) {
+        run.steps[2].status='failed';run.secondary=false;run.status='partial';run.logs.push('演示：关联查询超时。可以仅重试该查询，已成功的信息保持可见。');saveRecord(run);render();announce('部分完成：已保留主要结果，关联查询可以单独重试。');return;
+      }
+      run.steps[2].status='done';run.secondary=true;run.status='success';run.logs.push('关联结果已汇总，文件内容将在预览或下载时获取。');saveRecord(run);render();announce('自动执行完成，业务信息和关联结果已汇总。');keepState();
+    }
+    async function downloadFiles(ids) {
+      if(busy()||!state.run?.secondary)return;
+      const run=state.run;
+      state.fileBusy=1;
+      for(const id of ids) {
+        const file=run.files.find(x=>x.id===id);if(!file)continue;
+        file.status='loading';render();await sleep(230);file.status='downloaded';render();
+      }
+      state.fileBusy=0;run.logs.push(`完成 ${ids.length} 份文件的模拟下载；未读取真实文件。`);render();announce(`${ids.length} 份文件已完成模拟下载；原型不生成真实材料。`);
+    }
+    root.addEventListener('input',event=>{
+      if(!event.target.closest('#wb-tool-form'))return;
+      updateInput();
+      if(state.run && !busy() && JSON.stringify(currentDraft())!==JSON.stringify(state.run.inputs)) {
+        const id=event.target.id,start=event.target.selectionStart,end=event.target.selectionEnd;
+        state.run=null;state.preview=null;render();
+        const replacement=root.querySelector('#'+id);
+        if(replacement){replacement.focus();if(typeof replacement.setSelectionRange==='function' && start!==null)replacement.setSelectionRange(start,end);}
+        announce('查询条件已修改，上次结果已收起；点击查询后开始一次新执行。');
+      }
+    });
+    root.addEventListener('change',event=>{
+      if(event.target.id==='wb-environment') {
+        if(busy())return;updateInput();state.env=event.target.value;state.run=null;state.preview=null;state.message=`已切换至${envName(state.env)}，上次结果已收起；新查询将使用当前环境。`;render();keepState();
+      } else if(event.target.id==='wb-scenario') {state.scenario=event.target.value;}
+      else if(event.target.name==='holderType') {updateInput();render();}
+    });
+    root.addEventListener('submit',event=>{if(event.target.id==='wb-tool-form'){event.preventDefault();execute();}});
+    root.addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.matches('#wb-tool-form input')){event.preventDefault();execute();}});
+    root.addEventListener('click',event=>{
+      const button=event.target.closest('button');if(!button||button.disabled)return;
+      if(button.type==='submit'&&button.closest('#wb-tool-form')){event.preventDefault();execute();return;}
+      if(button.dataset.tool) {if(busy())return;updateInput();state.tool=button.dataset.tool;state.view='tool';state.run=null;state.preview=null;state.message='';render();keepState();return;}
+      if(button.dataset.view) {if(busy())return;updateInput();state.view=button.dataset.view;state.message='';render();return;}
+      if(button.dataset.mode) {if(busy())return;updateInput();state.mode=button.dataset.mode;state.run=null;state.preview=null;render();keepState();return;}
+      if(button.dataset.preview) {state.preview=state.run.files.find(f=>f.id===button.dataset.preview);render();announce('已打开虚构材料预览示意。');return;}
+      if(button.dataset.download) {downloadFiles([button.dataset.download]);return;}
+      if(button.dataset.historyReuse!==undefined) {
+        const old=state.history[Number(button.dataset.historyReuse)];state.tool=old.tool;state.env=old.env;state.mode=old.mode;state.draft[old.tool]={...old.inputs};state.run=null;state.preview=null;state.view='tool';render();announce('参数已填入新草稿，请点击查询开始新执行。');keepState();return;
+      }
+      if(button.dataset.historyView!==undefined) {
+        const old=state.history[Number(button.dataset.historyView)];state.run=JSON.parse(JSON.stringify(old));state.tool=old.tool;state.env=old.env;state.mode=old.mode;state.draft[old.tool]={...old.inputs};state.preview=null;state.view='tool';state.details=true;render();announce('当前展示历史快照，未重新调用查询。');return;
+      }
+      switch(button.dataset.action) {
+        case 'details':state.details=!state.details;render();break;
+        case 'cancel':state.token++;state.run.status='cancelled';state.run.steps.forEach(s=>{if(s.status==='running'||s.status==='waiting')s.status='cancelled';});state.run.logs.push('已取消尚未完成的演示步骤，已取得的信息保留。');saveRecord(state.run);render();announce('本次执行已取消。');break;
+        case 'retry-related':execute('related');break;
+        case 'retry-auth':execute('auth');break;
+        case 'close-preview':state.preview=null;render();break;
+        case 'download-all':downloadFiles(state.run.files.map(f=>f.id));break;
+        case 'toggle-config':state.prodHukou=!state.prodHukou;render();announce(state.prodHukou?'户籍服务正式环境的演示配置已补齐。':'已移除户籍服务正式环境的演示配置。');keepState();break;
+        case 'reuse-current':state.draft[state.tool]={...state.run.inputs};state.run=null;state.preview=null;render();announce('历史参数已填入新草稿，请点击查询开始新执行。');break;
+      }
+    });
+    function seedHistory() {
+      for(const [i,tool,env,status] of [[1,'case','test','success'],[2,'cert','prod','success'],[3,'hukou','test','partial']]) {
+        state.history.push({id:`DEMO-HISTORY-${i}`,tool,env,mode:'person',inputs:defaultDraft(tool),status,time:`示例记录 ${i}`,steps:tools[tool].steps.map((name,index)=>({name,status:status==='partial'&&index===2?'failed':'done'})),primary:true,secondary:status!=='partial',files:sampleFiles(tools[tool].kind),logs:['虚构历史快照；不包含真实业务数据。'],sample:false,historical:true});
+      }
+    }
+    seedHistory();setInitialExample();render();
+    if(globalThis.Tweak) {
+      const tweak=new Tweak({container:root,onChange:()=>{root.style.setProperty('--wb-space',appearance.spacing+'px');state.details=appearance.processExpanded;render();}});
+      tweak.addSlider(appearance,'spacing',{label:'内容间距',min:12,max:24,step:2,unit:'px'});
+      tweak.addToggle(appearance,'processExpanded',{label:'默认展开执行详情'});
+    }
+    window.addEventListener('openai:set_globals',event=>{
+      const next=event.detail?.globals?.widgetState?.modelContent;if(!next||busy())return;
+      if((!next.tool||next.tool===state.tool)&&(!next.env||next.env===state.env)&&(!next.mode||next.mode===state.mode))return;
+      if(tools[next.tool])state.tool=next.tool;if(next.env==='test'||next.env==='prod')state.env=next.env;if(next.mode==='person'||next.mode==='authorized')state.mode=next.mode;
+      state.run=null;state.preview=null;state.view='tool';render();
+    });
+  })();
+  </script>
+</div>

@@ -1,0 +1,82 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { bodyLimit } from 'hono/body-limit';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginTokenInput, birthCompareFetchInput, codeInput } from '@zhiban/contracts';
+import { AppError, publicError } from './errors.ts';
+import type { Service } from './service.ts';
+import type { createStore } from './store.ts';
+import { sampleDefaults, sampleMetadata } from './samples.ts';
+import { root } from './config.ts';
+import { resolve } from 'node:path';
+import { profileInputSchema, activeInputSchema, wandaGatewayInputSchema, gatewayFeatureInputSchema, gatewayFeatureEnvSwitchSchema } from './connections.ts';
+import type { ConnectionStore } from './connections.ts';
+type Store = ReturnType<typeof createStore>;
+export function createApp(options: { mode: 'sample' | 'live'; store: Store; service: Service; connections?: ConnectionStore }) {
+  const { mode, store, service, connections } = options;
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    if (!['localhost', '127.0.0.1'].includes(new URL(c.req.url).hostname)) return c.json({ ok: false, error: { code: 'HOST', message: '仅允许本机访问' } }, 403);
+    const origin = c.req.header('origin');
+    if (origin && origin !== new URL(c.req.url).origin && !['http://127.0.0.1:5173', 'http://localhost:5173'].includes(origin)) return c.json({ ok: false, error: { code: 'ORIGIN', message: '请求来源不受支持' } }, 403);
+    await next();
+    c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
+    if (c.req.path.startsWith('/api/')) c.header('Cache-Control', 'no-store');
+  });
+  app.use('/api/*', bodyLimit({ maxSize: 32 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '提交内容过大' } }, 413) }));
+  app.onError((error, c) => {
+    const status = error instanceof AppError ? error.status : 500;
+    const pub = publicError(error);
+    console.log(`[api-error] ${c.req.method} ${c.req.path} -> ${status} ${pub.code}: ${pub.message}`);
+    return c.json({ ok: false, error: pub }, status as 400);
+  });
+  const ok = <T>(data: T) => ({ ok: true as const, data });
+  async function input<T>(request: { json: () => Promise<unknown> }, schema: z.ZodType<T>) {
+    let body: unknown;
+    try { body = await request.json(); } catch { throw new AppError('INVALID_JSON', '提交的数据格式不正确'); }
+    const value = schema.safeParse(body);
+    if (!value.success) throw new AppError('INVALID_INPUT', value.error.issues[0]?.message || '请检查输入条件');
+    return value.data;
+  }
+  app.get('/api/bootstrap', c => c.json(ok({ mode, codes: store.list(), loginAccounts: store.listAccounts(), connections: connections?.summary(), defaults: mode === 'sample' ? sampleDefaults : { applyNo: '', targetNo: '', holderCode: '', catMainCode: '310105105000100' }, ...(mode === 'sample' ? { sample: sampleMetadata } : {}) })));
+  const configs = () => { if (!connections) throw new AppError('CONNECTION_CONFIG', '连接配置尚未启动', 503); return connections; };
+  app.get('/api/connections', c => c.json(ok(configs().summary())));
+  app.post('/api/connections/profiles', async c => c.json(ok(configs().save(await input(c.req, profileInputSchema)))));
+  app.put('/api/connections/profiles/:id', async c => c.json(ok(configs().save(await input(c.req, profileInputSchema), c.req.param('id')))));
+  app.delete('/api/connections/profiles/:id', c => c.json(ok(configs().remove(c.req.param('id')))));
+  app.put('/api/connections/active', async c => { const body = await input(c.req, activeInputSchema); return c.json(ok(configs().setActive(body.system, body.profileId))); });
+  app.put('/api/connections/gateway', async c => c.json(ok(configs().saveGateway(await input(c.req, wandaGatewayInputSchema)))));
+  app.put('/api/connections/gateway-features/:id', async c => c.json(ok(configs().saveGatewayFeature(c.req.param('id'), await input(c.req, gatewayFeatureInputSchema)))));
+  app.put('/api/connections/gateway-features/:id/env', async c => { const body = await input(c.req, gatewayFeatureEnvSwitchSchema); return c.json(ok(configs().setGatewayFeatureEnv(c.req.param('id'), body.env))); });
+  app.post('/api/cases/query', async c => { const body = await input(c.req, caseQueryInput); return c.json(ok(await service.caseQuery(body.applyNo, c.req.raw.signal))); });
+  app.post('/api/cases/base', async c => { const body = await input(c.req, caseQueryInput); return c.json(ok(await service.caseRecords(body.applyNo, c.req.raw.signal))); });
+  app.post('/api/cases/materials', async c => { const body = await input(c.req, caseQueryInput); return c.json(ok(await service.caseMaterials(body.applyNo, c.req.raw.signal))); });
+  app.post('/api/cases/book', async c => { const body = await input(c.req, bookQueryInput); return c.json(ok(await service.book(body, c.req.raw.signal))); });
+  app.post('/api/certificates/query', async c => { const body = await input(c.req, certQueryInput); return c.json(ok(await service.certificates(body, c.req.raw.signal))); });
+  app.post('/api/certificates/original', async c => { const body = await input(c.req, certResourceInput); return c.json(ok(await service.original(body.queryId, body.certUuid, c.req.raw.signal))); });
+  app.post('/api/birth/hukou', async c => { const body = await input(c.req, hukouQueryInput); return c.json(ok(await service.hukouVerify(body, c.req.raw.signal))); });
+  app.post('/api/birth/person', async c => { const body = await input(c.req, personQueryInput); return c.json(ok(await service.personBasic(body, c.req.raw.signal))); });
+  app.post('/api/birth/marriage', async c => { const body = await input(c.req, marriageQueryInput); return c.json(ok(await service.marriageVerify(body, c.req.raw.signal))); });
+  app.post('/api/birth/delivery', async c => { const body = await input(c.req, deliveryQueryInput); return c.json(ok(await service.deliveryQuery(body, c.req.raw.signal))); });
+  app.post('/api/birth/compare-case', async c => { const body = await input(c.req, birthCompareFetchInput); return c.json(ok(await service.birthCompareCase(body, c.req.raw.signal))); });
+  app.post('/api/login-helper/token', async c => { const body = await input(c.req, loginTokenInput); return c.json(ok(await service.loginToken(body, c.req.raw.signal))); });
+  app.get('/api/login-accounts', c => c.json(ok(store.listAccounts())));
+  app.post('/api/login-accounts', async c => c.json(ok(store.saveAccount(await input(c.req, loginAccountInput))), 201));
+  app.put('/api/login-accounts/:id', async c => c.json(ok(store.updateAccount(c.req.param('id'), await input(c.req, loginAccountInput)))));
+  app.delete('/api/login-accounts/:id', c => { store.removeAccount(c.req.param('id')); return c.json(ok(null)); });
+  function binary(file: { data: Uint8Array; type: string }, filename: string, preview: boolean) {
+    const safe = filename.replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 180) || '材料';
+    const inline = preview && (file.type === 'application/pdf' || file.type.startsWith('image/'));
+    return new Response(file.data as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': file.type, 'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(safe)}`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; sandbox" } });
+  }
+  app.post('/api/certificates/thumbnail', async c => { const body = await input(c.req, certResourceInput); return binary(await service.thumbnail(body.queryId, body.certUuid, c.req.raw.signal), '证照缩略图', true); });
+  app.post('/api/cases/material-file', async c => { const body = await input(c.req, materialInput); return binary(await service.materialFile(body.stuffId, c.req.raw.signal), body.filename, body.preview); });
+  app.get('/api/cert-codes', c => c.json(ok(store.list())));
+  app.post('/api/cert-codes', async c => c.json(ok(store.save(await input(c.req, codeInput))), 201));
+  app.put('/api/cert-codes/:id', async c => c.json(ok(store.update(c.req.param('id'), await input(c.req, codeInput)))));
+  app.delete('/api/cert-codes/:id', c => { store.remove(c.req.param('id')); return c.json(ok(null)); });
+  app.all('/api/*', c => c.json({ ok: false, error: { code: 'NOT_FOUND', message: '未找到该功能' } }, 404));
+  app.use('/*', serveStatic({ root: resolve(root, 'apps/web/dist') }));
+  app.notFound(c => c.text('请先执行 npm run build，再启动工作台。', 404));
+  return app;
+}

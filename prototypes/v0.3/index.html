@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <title>智办工作台</title>
+  <link rel="stylesheet" href="./app.css">
+  <script src="./cases-fixtures.js" defer></script>
+  <script src="./certificates-fixtures.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">智</span><strong>智办工作台</strong></div>
+      <nav id="navigation" aria-label="功能导航"></nav>
+    </aside>
+    <div class="main-column">
+      <header class="appbar"><span id="breadcrumb">办件库 / 办件查询</span><span class="prototype-tag" id="data-source">原型 · 脱敏案例</span></header>
+      <main id="page" class="page"></main>
+    </div>
+  </div>
+  <dialog id="code-dialog" aria-labelledby="code-dialog-title">
+    <form id="code-form">
+      <div class="dialog-heading"><h2 id="code-dialog-title">新增证照编码</h2><button type="button" class="text-button" data-action="close-code" aria-label="关闭编码编辑">关闭</button></div>
+      <label class="field">证照名称<input name="name" required maxlength="50" autocomplete="off"></label>
+      <label class="field">catMainCode<input name="code" required maxlength="100" autocomplete="off"></label>
+      <p id="code-error" class="error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button" data-action="close-code">取消</button><button type="submit" class="button primary">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <div class="dialog-heading"><h2 id="delete-title">删除证照编码</h2></div>
+    <p id="delete-description"></p>
+    <div class="dialog-actions"><button type="button" class="button" data-action="cancel-delete">取消</button><button type="button" class="button danger" data-action="confirm-delete">删除</button></div>
+  </dialog>
+  <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>

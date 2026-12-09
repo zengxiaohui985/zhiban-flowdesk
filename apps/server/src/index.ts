@@ -1,0 +1,15 @@
+import { serve } from '@hono/node-server';
+import { resolve } from 'node:path';
+import { createApp } from './app.ts';
+import { createStore } from './store.ts';
+import { createService } from './service.ts';
+import { root } from './config.ts';
+import { createConnectionStore } from './connections.ts';
+const mode = process.argv.includes('--live') ? 'live' : process.argv.includes('--sample') || process.env.ZHIBAN_DATA_MODE === 'sample' ? 'sample' : 'live';
+const store = createStore(process.env.ZHIBAN_DB || resolve(root, 'data/workbench.sqlite'));
+const connections = createConnectionStore();
+const service = createService(mode, mode === 'live' ? () => connections.resolve() : undefined);
+const port = Number(process.env.ZHIBAN_PORT || 4175);
+const app = createApp({ mode, store, service, connections });
+const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => console.log(`智办工作台已启动：http://127.0.0.1:${port}（${mode === 'sample' ? '脱敏案例' : '真实接口'}）`));
+for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => { server.close(() => { store.close(); process.exit(0); }); });

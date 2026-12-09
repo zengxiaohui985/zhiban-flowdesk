@@ -1,0 +1,241 @@
+import { useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { App as AntApp, Breadcrumb, ConfigProvider, Menu, Spin, Tag } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import {
+  AppstoreOutlined,
+  BookOutlined,
+  DatabaseOutlined,
+  DiffOutlined,
+  FileSearchOutlined,
+  FolderOpenOutlined,
+  HeartOutlined,
+  IdcardOutlined,
+  KeyOutlined,
+  ReadOutlined,
+  SafetyCertificateOutlined,
+  SettingOutlined,
+  TeamOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+import type { Bootstrap, ConnectionSettings } from '@zhiban/contracts';
+import { api, errorMessage } from './api.ts';
+import { CasePage, BookPage } from './cases.tsx';
+import { CertificatePage } from './certificates.tsx';
+import { CodesPage } from './codes.tsx';
+import { ConnectionsPage } from './connections.tsx';
+import { HukouPage } from './hukou.tsx';
+import { PersonBasicPage, MarriagePage, DeliveryPage } from './birth.tsx';
+import { BirthComparePage } from './birth-compare.tsx';
+import { LoginHelperPage, LoginAccountsPage } from './login-helper.tsx';
+import { ErrorState } from './components.tsx';
+import './styles.css';
+
+const navigation = [
+  {
+    key: 'mod-cases',
+    icon: <FolderOpenOutlined />,
+    label: '办件库',
+    children: [
+      { key: 'cases', icon: <FileSearchOutlined />, label: '办件查询' },
+      { key: 'book', icon: <BookOutlined />, label: '办件本' },
+    ],
+  },
+  {
+    key: 'mod-certificates',
+    icon: <IdcardOutlined />,
+    label: '证照库',
+    children: [
+      { key: 'certificates', icon: <IdcardOutlined />, label: '证照查询' },
+      { key: 'codes', icon: <DatabaseOutlined />, label: '证照编码管理' },
+    ],
+  },
+  {
+    key: 'mod-birth',
+    icon: <AppstoreOutlined />,
+    label: '出生一件事',
+    children: [
+      { key: 'hukou', icon: <SafetyCertificateOutlined />, label: '户籍核验' },
+      { key: 'person', icon: <TeamOutlined />, label: '人员基本信息' },
+      { key: 'marriage', icon: <HeartOutlined />, label: '婚姻核验' },
+      { key: 'delivery', icon: <ReadOutlined />, label: '分娩信息' },
+      { key: 'birth-compare', icon: <DiffOutlined />, label: '办件比对' },
+    ],
+  },
+  {
+    key: 'mod-login',
+    icon: <KeyOutlined />,
+    label: '登录助手',
+    children: [
+      { key: 'login-helper', icon: <KeyOutlined />, label: '快捷登录' },
+      { key: 'login-accounts', icon: <UserOutlined />, label: '账号管理' },
+    ],
+  },
+  {
+    key: 'mod-settings',
+    icon: <SettingOutlined />,
+    label: '工作台配置',
+    children: [{ key: 'connections', icon: <SettingOutlined />, label: '连接配置' }],
+  },
+];
+
+const parentModuleOf: Record<string, string> = {
+  cases: 'mod-cases',
+  book: 'mod-cases',
+  certificates: 'mod-certificates',
+  codes: 'mod-certificates',
+  hukou: 'mod-birth',
+  person: 'mod-birth',
+  marriage: 'mod-birth',
+  delivery: 'mod-birth',
+  'birth-compare': 'mod-birth',
+  'login-helper': 'mod-login',
+  'login-accounts': 'mod-login',
+  connections: 'mod-settings',
+};
+
+const allModuleKeys = navigation.map(item => item.key);
+const titles: Record<string, [string, string]> = {
+  cases: ['办件库', '办件查询'],
+  book: ['办件库', '办件本'],
+  certificates: ['证照库', '证照查询'],
+  codes: ['证照库', '证照编码管理'],
+  hukou: ['出生一件事', '户籍核验'],
+  person: ['出生一件事', '人员基本信息'],
+  marriage: ['出生一件事', '婚姻核验'],
+  delivery: ['出生一件事', '分娩信息'],
+  'birth-compare': ['出生一件事', '办件比对'],
+  'login-helper': ['登录助手', '快捷登录'],
+  'login-accounts': ['登录助手', '账号管理'],
+  connections: ['工作台配置', '连接配置'],
+};
+const activePage = () => (Object.hasOwn(titles, location.hash.slice(1)) ? location.hash.slice(1) : 'cases');
+
+function Workbench() {
+  const [active, setActive] = useState(activePage);
+  const [openKeys, setOpenKeys] = useState<string[]>(allModuleKeys);
+  const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
+  const [error, setError] = useState('');
+
+  async function initialize() {
+    setError('');
+    try {
+      setBootstrap(await api<Bootstrap>('/bootstrap'));
+    } catch (error) {
+      setError(errorMessage(error));
+    }
+  }
+  const changeConnections = (connections: ConnectionSettings) => setBootstrap(old => old && { ...old, connections });
+
+  useEffect(() => {
+    void initialize();
+    const changed = () => {
+      const next = activePage();
+      setActive(next);
+      const parent = parentModuleOf[next];
+      if (parent) setOpenKeys(old => (old.includes(parent) ? old : [...old, parent]));
+    };
+    window.addEventListener('hashchange', changed);
+    return () => window.removeEventListener('hashchange', changed);
+  }, []);
+
+  return (
+    <div className="workbench">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark">智</span>
+          <div>
+            <strong>智办工作台</strong>
+            <small>个人工作台</small>
+          </div>
+        </div>
+        <Menu
+          mode="inline"
+          items={navigation}
+          selectedKeys={[active]}
+          openKeys={openKeys}
+          onOpenChange={keys => setOpenKeys(keys)}
+          onClick={({ key }) => {
+            location.hash = key;
+            setActive(key);
+          }}
+        />
+        <div className="sidebar-foot">
+          <span className="online-dot" />
+          本地运行
+          <span>v0.1</span>
+        </div>
+      </aside>
+      <div className="main">
+        <header className="topbar">
+          <Breadcrumb items={titles[active].map(title => ({ title }))} />
+          {bootstrap && (
+            <Tag className="mode-tag" color={bootstrap.mode === 'sample' ? 'default' : 'blue'}>
+              {bootstrap.mode === 'sample' ? '脱敏案例' : '接口查询'}
+            </Tag>
+          )}
+        </header>
+        <main className="page" key={active}>
+          {error ? (
+            <ErrorState message={error} retry={initialize} />
+          ) : !bootstrap ? (
+            <div className="query-loading">
+              <Spin description="正在打开工作台" />
+            </div>
+          ) : active === 'connections' ? (
+            <ConnectionsPage settings={bootstrap.connections!} change={changeConnections} />
+          ) : active === 'cases' ? (
+            <CasePage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
+          ) : active === 'book' ? (
+            <BookPage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
+          ) : active === 'certificates' ? (
+            <CertificatePage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
+          ) : active === 'hukou' ? (
+            <HukouPage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
+          ) : active === 'person' ? (
+            <PersonBasicPage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
+          ) : active === 'marriage' ? (
+            <MarriagePage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
+          ) : active === 'delivery' ? (
+            <DeliveryPage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
+          ) : active === 'birth-compare' ? (
+            <BirthComparePage accounts={bootstrap.loginAccounts} />
+          ) : active === 'login-helper' ? (
+            <LoginHelperPage accounts={bootstrap.loginAccounts} />
+          ) : active === 'login-accounts' ? (
+            <LoginAccountsPage accounts={bootstrap.loginAccounts} update={loginAccounts => setBootstrap({ ...bootstrap, loginAccounts })} />
+          ) : (
+            <CodesPage codes={bootstrap.codes} update={codes => setBootstrap({ ...bootstrap, codes })} />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(
+  <ConfigProvider
+    locale={zhCN}
+    button={{ autoInsertSpace: false }}
+    theme={{
+      token: {
+        colorPrimary: '#255fd0',
+        borderRadius: 7,
+        controlHeight: 38,
+        fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif',
+        colorText: '#25334a',
+        colorTextSecondary: '#65758a',
+        fontSize: 14,
+      },
+      components: {
+        Menu: { itemHeight: 40, itemSelectedBg: '#edf3ff', itemMarginInline: 10 },
+        Card: { headerFontSizeSM: 15 },
+        Table: { headerBg: '#f6f8fb', headerColor: '#617086', headerSplitColor: 'transparent' },
+      },
+    }}
+  >
+    <AntApp>
+      <Workbench />
+    </AntApp>
+  </ConfigProvider>,
+);

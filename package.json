@@ -1,0 +1,47 @@
+{
+  "name": "zhiban-flowdesk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "智办工作台：本地业务自动化工作台",
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"tsx watch apps/server/src/index.ts\" \"vite --config apps/web/vite.config.ts\"",
+    "build": "tsc --noEmit && vite build --config apps/web/vite.config.ts",
+    "start": "node apps/server/src/index.ts",
+    "start:live": "node --env-file-if-exists=.env.live apps/server/src/index.ts --live",
+    "start:sample": "node apps/server/src/index.ts --sample",
+    "import:connections": "node scripts/import-connections.mjs",
+    "test": "node --import tsx --test apps/server/test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "prototype:dev": "node scripts/preview.mjs",
+    "check": "npm run typecheck && npm test && npm run check:prototype",
+    "check:prototype": "node --check scripts/preview.mjs && node --check prototypes/v0.3/app.js && node --check prototypes/v0.3/cases-fixtures.js && node --check prototypes/v0.3/certificates-fixtures.js && node --test scripts/preview.test.mjs",
+    "samples:sync": "node scripts/sync-samples.mjs"
+  },
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "@hono/node-server": "2.1.11",
+    "antd": "6.7.3",
+    "hono": "5.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "concurrently": "10.1.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

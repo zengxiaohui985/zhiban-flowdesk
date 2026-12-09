@@ -1,0 +1,11 @@
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+const root = new URL('../', import.meta.url);
+const window = {};
+for (const name of ['cases', 'certificates']) runInNewContext(readFileSync(new URL(`prototypes/v0.3/${name}-fixtures.js`, root), 'utf8'), { window });
+const c = window.CaseFixtures, z = window.CertificateFixtures;
+const certificates = z.query(z.defaults);
+const samples = { caseDefaults: c.defaults, certificateDefaults: z.defaults, caseMetadata: c.metadata, detail: c.query(c.defaults.applyNo), materials: c.materials(c.defaults.applyNo), book: c.list(c.defaults), certificates, originals: Object.fromEntries(certificates.map(record => [record.certUuid, z.original(record.certUuid)])) };
+mkdirSync(new URL('apps/server/samples/', root), { recursive: true });
+writeFileSync(new URL('apps/server/samples/user-samples.json', root), JSON.stringify(samples, null, 2) + '\n');
+console.log('已同步用户提供的脱敏案例');

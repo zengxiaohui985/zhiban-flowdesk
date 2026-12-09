@@ -1,0 +1,190 @@
+import { z } from 'zod';
+
+export const textInput = z.string().trim().min(1, '请填写查询条件').max(150);
+export const caseQueryInput = z.object({ applyNo: textInput });
+export const bookQueryInput = z.object({ targetNo: textInput, pageNo: z.number().int().min(1).default(1), pageSize: z.number().int().min(1).max(100).default(50) });
+export const certQueryInput = z.object({ holderCode: textInput, holderKind: z.enum(['person', 'organization']).default('person'), catMainCode: z.string().trim().max(100).optional() });
+export const certResourceInput = z.object({ queryId: textInput, certUuid: textInput });
+export const materialInput = z.object({ stuffId: textInput, filename: z.string().max(240).default('材料'), preview: z.boolean().default(false) });
+export const hukouQueryInput = z.object({ xm: z.string().trim().min(1, '请输入姓名').max(60), zjhm: z.string().trim().min(1, '请输入身份证号').max(40) });
+export const personQueryInput = z.object({ name: z.string().trim().min(1, '请输入姓名').max(60), idCard: z.string().trim().min(1, '请输入身份证号').max(40) });
+export const marriageQueryInput = z.object({
+  manName: z.string().trim().min(1, '请输入男方姓名').max(60),
+  manCardId: z.string().trim().min(1, '请输入男方身份证号').max(40),
+  womanName: z.string().trim().min(1, '请输入女方姓名').max(60),
+  womanCardId: z.string().trim().min(1, '请输入女方身份证号').max(40),
+});
+export const deliveryQueryInput = z.object({
+  zjhm: z.string().trim().min(1, '请输入母亲身份证号').max(40),
+  xm: z.string().trim().max(60).optional(),
+});
+export const loginUserType = z.enum(['smzy', 'qykj']);
+export const loginEnv = z.enum(['test', 'production']);
+export const loginAccountInput = z.object({
+  name: z.string().trim().min(1, '请填写姓名').max(60),
+  userId: z.string().trim().min(1, '请填写 userId').max(120),
+  userType: loginUserType,
+});
+export const loginTokenInput = z.object({
+  userId: z.string().trim().min(1, '请填写 userId').max(120),
+  userType: loginUserType,
+  env: loginEnv,
+});
+export const birthCompareFetchInput = z.object({
+  applyNo: z.string().trim().min(1, '请填写办件编码').max(120),
+  userId: z.string().trim().min(1, '请填写 userId').max(120),
+  env: loginEnv,
+});
+export const codeInput = z.object({ name: z.string().trim().min(1, '请填写证照名称').max(50), code: z.string().trim().min(1, '请填写证照编码').max(100) });
+export const recordSchema = z.record(z.string(), z.unknown());
+export const caseRecordSchema = z.object({ applyNo: z.string(), itemName: z.string() }).passthrough();
+export const materialSchema = z.object({ stuffId: z.string(), stuffName: z.string(), filename: z.string() }).passthrough();
+export const bookDataSchema = z.object({ totalPage: z.number().int().nonnegative(), totalCount: z.number().int().nonnegative(), apply: z.array(caseRecordSchema) }).passthrough();
+export const certificateSchema = z.object({ certUuid: z.string(), catMainCode: z.string(), certCode: z.string() }).passthrough();
+export const hukouRecordSchema = z.object({
+  xm: z.string().optional(),
+  zjhm: z.string().optional(),
+  hh: z.string().optional(),
+  sfsh: z.string().optional(),
+  sfsq: z.string().optional(),
+  sfdw: z.string().optional(),
+  sfxs: z.string().optional(),
+  sfbzyssl: z.string().optional(),
+  transwarp_id: z.string().optional(),
+  dsjzx_taskid: z.union([z.number(), z.string()]).optional(),
+}).passthrough();
+export type DataRecord = Record<string, unknown>;
+export type CaseRecord = z.infer<typeof caseRecordSchema>;
+export type Material = z.infer<typeof materialSchema>;
+export type BookData = z.infer<typeof bookDataSchema>;
+export type Certificate = z.infer<typeof certificateSchema>;
+export type HukouRecord = z.infer<typeof hukouRecordSchema>;
+export type BookInput = z.infer<typeof bookQueryInput>;
+export type CertInput = z.infer<typeof certQueryInput>;
+export type HukouInput = z.infer<typeof hukouQueryInput>;
+export type PersonInput = z.infer<typeof personQueryInput>;
+export type MarriageInput = z.infer<typeof marriageQueryInput>;
+export type DeliveryInput = z.infer<typeof deliveryQueryInput>;
+export type LoginUserType = z.infer<typeof loginUserType>;
+export type LoginEnv = z.infer<typeof loginEnv>;
+export type LoginAccountInput = z.infer<typeof loginAccountInput>;
+export type LoginTokenInput = z.infer<typeof loginTokenInput>;
+export type BirthCompareFetchInput = z.infer<typeof birthCompareFetchInput>;
+export type LoginAccount = { id: string; name: string; userId: string; userType: LoginUserType };
+export type LoginTokenResult = { env: LoginEnv; targetOrigin: string; userId: string; userType: LoginUserType; token: string; loginUrl: string };
+export type BirthCompareCaseResult = { env: LoginEnv; targetOrigin: string; applyNo: string; userId: string; caseData: DataRecord };
+export type CodeInput = z.infer<typeof codeInput>;
+export type CertCode = { id: string; name: string; code: string | null };
+export type Resource<T> = { status: 'ready'; data: T } | { status: 'error'; error: { code: string; message: string } };
+export type CaseResult = { applyNo: string; records: Resource<CaseRecord[]>; materials: Resource<Material[]> };
+export type CertResult = { queryId: string; certificates: Certificate[] };
+export type HukouCategory = 'shanghai_family' | 'shanghai_collective' | 'non_shanghai' | 'other';
+export type HukouRecordResult = { category: HukouCategory; label: string; record: HukouRecord };
+export type HukouResult = { xm: string; zjhm: string; category: HukouCategory; label: string; items: HukouRecordResult[] };
+export type PersonResult = { name: string; idCard: string; found: boolean; data: DataRecord | null };
+export type MarriageResult = {
+  manName: string;
+  womanName: string;
+  matched: boolean;
+  label: string;
+  marriageDate: string | null;
+  data: DataRecord | null;
+};
+export type DeliveryResult = { zjhm: string; xm?: string; records: DataRecord[] };
+export type Bootstrap = { mode: 'sample' | 'live'; codes: CertCode[]; loginAccounts: LoginAccount[]; connections?: ConnectionSettings; defaults: { applyNo: string; targetNo: string; holderCode: string; catMainCode: string }; sample?: { detailApplyNos: string[]; pageSize: number } };
+export type ApiResponse<T> = { ok: true; data: T } | { ok: false; error: { code: string; message: string } };
+export const systemDefinitions = [
+  { id: 'cases', name: '办件库', description: '办件查询、办件本、材料下载' },
+  { id: 'certificates', name: '证照库', description: '证照查询、照面信息、缩略图' },
+] as const;
+export type ConnectionSystem = typeof systemDefinitions[number]['id'];
+export const birthFeatureDefinitions = [
+  { id: 'hukou', name: '户籍核验', description: '输入姓名 + 身份证，判别上海家庭户 / 集体户 / 非上海户籍', implemented: true },
+  { id: 'person', name: '人员基本信息', description: '输入姓名 + 身份证查询上海人员基础信息', implemented: true },
+  { id: 'marriage', name: '婚姻核验', description: '输入男女双方姓名与身份证核验上海婚姻登记与结婚时间', implemented: true },
+  { id: 'delivery', name: '分娩信息', description: '输入母亲身份证号查询分娩记录与全部新生儿信息', implemented: true },
+] as const;
+export type BirthFeatureId = typeof birthFeatureDefinitions[number]['id'];
+export type GatewayEnv = 'test' | 'production';
+export type DynamicParamLocation = 'form' | 'query' | 'header';
+export type DynamicParam = { key: string; value: string; location: DynamicParamLocation };
+export type PublicGatewayEnv = {
+  baseUrl: string;
+  headers: Record<string, string>;
+  protectedHeaders: string[];
+  signTime: string;
+};
+export type PublicWandaGateway = {
+  test: PublicGatewayEnv;
+  production: PublicGatewayEnv;
+};
+export type GatewayEnvInput = {
+  baseUrl: string;
+  headers?: Record<string, string>;
+  signTime?: string;
+};
+export type WandaGatewayInput = {
+  test: GatewayEnvInput;
+  production: GatewayEnvInput;
+};
+export type PublicGatewayFeatureEnv = {
+  credentials: Record<string, boolean>;
+  extraParams: DynamicParam[];
+  ready: boolean;
+};
+export type PublicGatewayFeature = {
+  id: BirthFeatureId;
+  activeEnv: GatewayEnv;
+  envs: {
+    test: PublicGatewayFeatureEnv;
+    production: PublicGatewayFeatureEnv;
+  };
+};
+export type GatewayFeatureEnvInput = {
+  credentials: Record<string, string | undefined>;
+  clearCredentials?: boolean;
+  extraParams: DynamicParam[];
+};
+export type GatewayFeatureInput = {
+  envs: {
+    test: GatewayFeatureEnvInput;
+    production: GatewayFeatureEnvInput;
+  };
+};
+export type PublicConnection = {
+  id: string;
+  name: string;
+  system: ConnectionSystem;
+  environment: 'test' | 'production' | 'custom';
+  enabled: boolean;
+  importedExample: boolean;
+  baseUrl: string;
+  credentials: Record<string, boolean>;
+  headers: Record<string, string>;
+  protectedHeaders: string[];
+  purpose: Record<string, string>;
+  personalHolderType: string;
+  enterpriseHolderType: string;
+  allCategories: 'omit' | 'empty' | null;
+};
+export type ConnectionSettings = {
+  revision: string;
+  profiles: PublicConnection[];
+  active: Partial<Record<ConnectionSystem, string>>;
+  gateway: PublicWandaGateway;
+  gatewayFeatures: Record<BirthFeatureId, PublicGatewayFeature>;
+};
+export type ConnectionInput = {
+  name: string;
+  system: ConnectionSystem;
+  environment: 'test' | 'production' | 'custom';
+  enabled: boolean;
+  baseUrl: string;
+  credentials: Record<string, string>;
+  clearCredentials?: boolean;
+  headers?: Record<string, string>;
+  purpose?: Record<string, string>;
+  personalHolderType?: string;
+  enterpriseHolderType?: string;
+  allCategories?: 'omit' | 'empty' | null;
+};
