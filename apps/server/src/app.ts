@@ -2,8 +2,9 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginTokenInput, birthCompareFetchInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, codeInput } from '@zhiban/contracts';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginTokenInput, birthCompareFetchInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, codeInput } from '@zhiban/contracts';
 import { encryptText, decryptText, smartDecryptText, DEFAULT_SM4_IV } from './crypto-engine.ts';
+import { listSkills, resolveSceneSkills, createSkill, saveSkill, removeSkill, testAiModel, analyzeFullCaseDiff } from './ai.ts';
 import { AppError, publicError } from './errors.ts';
 import type { Service } from './service.ts';
 import type { createStore } from './store.ts';
@@ -22,11 +23,14 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     if (origin && origin !== new URL(c.req.url).origin && !['http://127.0.0.1:5173', 'http://localhost:5173'].includes(origin)) return c.json({ ok: false, error: { code: 'ORIGIN', message: '请求来源不受支持' } }, 403);
     await next();
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
-    if (c.req.path.startsWith('/api/')) c.header('Cache-Control', 'no-store');
+    if (c.req.path.startsWith('/api/') || c.req.path === '/' || c.req.path.endsWith('.html')) c.header('Cache-Control', 'no-store');
   });
   app.use('/api/crypto/*', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '输入文本超过 2MB 上限' } }, 413) }));
+  app.use('/api/birth/compare-ai', bodyLimit({ maxSize: 512 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '比对字段数据过大' } }, 413) }));
+  app.use('/api/skills', bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '规则内容过大' } }, 413) }));
+  app.use('/api/skills/*', bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '规则内容过大' } }, 413) }));
   app.use('/api/*', async (c, next) => {
-    if (c.req.path.startsWith('/api/crypto/')) return next();
+    if (c.req.path.startsWith('/api/crypto/') || c.req.path === '/api/birth/compare-ai' || c.req.path === '/api/skills' || c.req.path.startsWith('/api/skills/')) return next();
     return bodyLimit({ maxSize: 32 * 1024, onError: ctx => ctx.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '提交内容过大' } }, 413) })(c, next);
   });
   app.onError((error, c) => {
@@ -96,6 +100,35 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.get('/api/crypto/history', c => c.json(ok(store.listCryptoHistory())));
   app.delete('/api/crypto/history/:id', c => { store.removeCryptoHistory(c.req.param('id')); return c.json(ok(null)); });
   app.delete('/api/crypto/history', c => { store.clearCryptoHistory(); return c.json(ok(null)); });
+  app.get('/api/models', c => c.json(ok(configs().aiModelSummary())));
+  app.post('/api/models', async c => c.json(ok(configs().saveAiModel(await input(c.req, aiModelInput))), 201));
+  app.put('/api/models/active', async c => {
+    const body = await input(c.req, z.object({ id: z.string() }));
+    return c.json(ok(configs().setActiveAiModel(body.id)));
+  });
+  app.put('/api/models/:id', async c => c.json(ok(configs().saveAiModel(await input(c.req, aiModelInput), c.req.param('id')))));
+  app.delete('/api/models/:id', c => c.json(ok(configs().removeAiModel(c.req.param('id')))));
+  app.post('/api/models/:id/test', async c => c.json(ok(await testAiModel(configs().resolveAiModel(c.req.param('id')), c.req.raw.signal))));
+  app.get('/api/skills', c => c.json(ok(listSkills())));
+  app.post('/api/skills', async c => {
+    const body = await input(c.req, aiSkillCreateInput);
+    return c.json(ok(createSkill(body)), 201);
+  });
+  app.put('/api/skills/:id', async c => {
+    const body = await input(c.req, aiSkillUpdateInput);
+    return c.json(ok(saveSkill(c.req.param('id'), body)));
+  });
+  app.delete('/api/skills/:id', c => {
+    removeSkill(c.req.param('id'));
+    return c.json(ok(null));
+  });
+  app.post('/api/birth/compare-ai', async c => {
+    const body = await input(c.req, aiCompareFullInput);
+    let model = null;
+    try { model = configs().resolveAiModel(); } catch { model = null; }
+    const skills = resolveSceneSkills(body.scene);
+    return c.json(ok(await analyzeFullCaseDiff(model, skills, body, c.req.raw.signal)));
+  });
   function binary(file: { data: Uint8Array; type: string }, filename: string, preview: boolean) {
     const safe = filename.replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 180) || '材料';
     const inline = preview && (file.type === 'application/pdf' || file.type.startsWith('image/'));

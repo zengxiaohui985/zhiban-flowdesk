@@ -59,6 +59,43 @@ export const cryptoKeyInput = z.object({
   keyValue: z.string().min(1, '请填写密钥').max(256),
   iv: z.string().max(64).optional(),
 });
+export const aiModelInput = z.object({
+  name: z.string().trim().min(1, '请填写模型名称').max(60),
+  baseUrl: z.string().trim().min(1, '请填写 Base URL').max(512),
+  model: z.string().trim().min(1, '请填写 Model ID').max(120),
+  apiKey: z.string().max(512).optional(),
+  clearApiKey: z.boolean().optional(),
+  temperature: z.number().min(0).max(2).default(0.1),
+});
+export const aiSkillSceneDefinitions = [
+  { id: 'birth-case-compare', name: '出生一件事 · 办件比对' },
+  { id: 'general', name: '通用 / 暂不绑定' },
+] as const;
+export const aiSkillScene = z.enum(['birth-case-compare', 'general']);
+export type AiSkillScene = z.infer<typeof aiSkillScene>;
+export const aiSkillCreateInput = z.object({
+  id: z.string().trim().regex(/^[a-z0-9-]+$/, '规则标识仅支持小写字母、数字和连字符').min(2).max(60),
+  scene: aiSkillScene.default('general'),
+  enabled: z.boolean().default(true),
+  content: z.string().trim().min(1, '规则内容不能为空').max(64 * 1024),
+});
+export const aiSkillUpdateInput = z.object({
+  scene: aiSkillScene.optional(),
+  enabled: z.boolean().optional(),
+  content: z.string().trim().min(1, '规则内容不能为空').max(64 * 1024).optional(),
+});
+export const aiCompareDiffField = z.object({
+  scopeKey: z.string().min(1).max(120),
+  scopeLabel: z.string().min(1).max(120),
+  key: z.string().min(1).max(120),
+  label: z.string().min(1).max(120),
+  left: z.string().max(4000),
+  right: z.string().max(4000),
+});
+export const aiCompareFullInput = z.object({
+  scene: aiSkillScene.default('birth-case-compare'),
+  fields: z.array(aiCompareDiffField).max(2000),
+});
 export const codeInput = z.object({ name: z.string().trim().min(1, '请填写证照名称').max(50), code: z.string().trim().min(1, '请填写证照编码').max(100) });
 export const recordSchema = z.record(z.string(), z.unknown());
 export const caseRecordSchema = z.object({ applyNo: z.string(), itemName: z.string() }).passthrough();
@@ -108,6 +145,30 @@ export type CryptoHistoryItem = { id: string; action: 'encrypt' | 'decrypt' | 's
 export type CryptoSmartHit = { value: string; index: number; algorithm: string; plaintext: string };
 export type CryptoSmartResult = { hits: CryptoSmartHit[]; restored: string; scanned: number; truncated: boolean };
 export type CryptoDecryptResult = { kind: 'plain'; output: string; algorithm: string } | ({ kind: 'smart' } & CryptoSmartResult);
+export type AiModelInput = z.infer<typeof aiModelInput>;
+export type PublicAiModel = { id: string; name: string; baseUrl: string; model: string; hasApiKey: boolean; temperature: number };
+export type AiModelSettings = { models: PublicAiModel[]; activeModelId: string };
+export type AiSkillInfo = {
+  id: string;
+  name: string;
+  scene: AiSkillScene;
+  enabled: boolean;
+  summary: string;
+  path: string;
+  content: string;
+};
+export type AiCompareLevel = 'abnormal' | 'warning' | 'normal';
+export type AiCompareSource = 'rule' | 'ai';
+export type AiCompareItemResult = { scopeKey: string; key: string; level: AiCompareLevel; reason: string; source: AiCompareSource };
+export type AiCompareFullInput = z.infer<typeof aiCompareFullInput>;
+export type AiCompareFullResult = {
+  modelName: string | null;
+  scene: AiSkillScene;
+  skillIds: string[];
+  summary: string;
+  stats: { totalDiffs: number; ruleDecided: number; aiDecided: number; abnormal: number; warning: number; normal: number };
+  items: AiCompareItemResult[];
+};
 export type CodeInput = z.infer<typeof codeInput>;
 export type CertCode = { id: string; name: string; code: string | null };
 export type Resource<T> = { status: 'ready'; data: T } | { status: 'error'; error: { code: string; message: string } };
@@ -223,3 +284,4 @@ export type ConnectionInput = {
   enterpriseHolderType?: string;
   allCategories?: 'omit' | 'empty' | null;
 };
+export { prefilterDiffField } from './diff-rules.ts';

@@ -8,12 +8,14 @@ import {
   DatabaseOutlined,
   DiffOutlined,
   FileSearchOutlined,
+  FileTextOutlined,
   FolderOpenOutlined,
   HeartOutlined,
   IdcardOutlined,
   KeyOutlined,
   LockOutlined,
   ReadOutlined,
+  RobotOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   TeamOutlined,
@@ -31,6 +33,7 @@ import { PersonBasicPage, MarriagePage, DeliveryPage } from './birth.tsx';
 import { BirthComparePage } from './birth-compare.tsx';
 import { LoginHelperPage, LoginAccountsPage } from './login-helper.tsx';
 import { CryptoPage } from './crypto.tsx';
+import { ModelsPage, SkillsPage } from './models.tsx';
 import { ErrorState } from './components.tsx';
 import './styles.css';
 
@@ -84,7 +87,11 @@ const navigation = [
     key: 'mod-settings',
     icon: <SettingOutlined />,
     label: '工作台配置',
-    children: [{ key: 'connections', icon: <SettingOutlined />, label: '连接配置' }],
+    children: [
+      { key: 'connections', icon: <SettingOutlined />, label: '连接配置' },
+      { key: 'models', icon: <RobotOutlined />, label: '模型配置' },
+      { key: 'skills', icon: <FileTextOutlined />, label: '规则管理' },
+    ],
   },
 ];
 
@@ -102,6 +109,8 @@ const parentModuleOf: Record<string, string> = {
   'login-accounts': 'mod-login',
   crypto: 'mod-tools',
   connections: 'mod-settings',
+  models: 'mod-settings',
+  skills: 'mod-settings',
 };
 
 const allModuleKeys = navigation.map(item => item.key);
@@ -119,6 +128,8 @@ const titles: Record<string, [string, string]> = {
   'login-accounts': ['登录助手', '账号管理'],
   crypto: ['常用工具', '加解密'],
   connections: ['工作台配置', '连接配置'],
+  models: ['工作台配置', '模型配置'],
+  skills: ['工作台配置', '规则管理'],
 };
 const activePage = () => (Object.hasOwn(titles, location.hash.slice(1)) ? location.hash.slice(1) : 'cases');
 
@@ -195,6 +206,10 @@ function Workbench() {
             </div>
           ) : active === 'connections' ? (
             <ConnectionsPage settings={bootstrap.connections!} change={changeConnections} />
+          ) : active === 'models' ? (
+            <ModelsPage />
+          ) : active === 'skills' ? (
+            <SkillsPage />
           ) : active === 'cases' ? (
             <CasePage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
           ) : active === 'book' ? (

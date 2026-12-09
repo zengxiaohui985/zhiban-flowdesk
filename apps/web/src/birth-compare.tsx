@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
-import { ArrowLeftOutlined, DeleteOutlined, DiffOutlined, FileTextOutlined, PlusOutlined } from '@ant-design/icons';
-import { Button, Empty, Form, Input, Modal, Segmented, Select, Space, Switch, Table, Tabs, Tag } from 'antd';
-import type { BirthCompareCaseResult, DataRecord, LoginAccount, LoginEnv } from '@zhiban/contracts';
+import { ArrowLeftOutlined, DeleteOutlined, DiffOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Alert, Badge, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Spin, Table, Tabs, Tag } from 'antd';
+import { prefilterDiffField, type AiCompareFullResult, type AiCompareItemResult, type BirthCompareCaseResult, type DataRecord, type LoginAccount, type LoginEnv } from '@zhiban/contracts';
 import { api, errorMessage } from './api.ts';
 import { ErrorState, Section } from './components.tsx';
 import {
@@ -82,25 +82,63 @@ function JsonDiffModal({
     return keys.map(key => {
       const left = displayVal(leftObj[key]);
       const right = displayVal(rightObj[key]);
-      return { key, left, right, diff: left !== right };
+      if (left === right) return { key, left, right, level: 'normal' as const, reason: '' };
+      const judged = prefilterDiffField({ scopeKey: 'json', key, label: key, left, right });
+      if (!judged) return { key, left, right, level: 'warning' as const, reason: '格式或口径需人工核对' };
+      return { key, left, right, level: judged.level, reason: judged.reason };
     });
   }, [leftRaw, rightRaw]);
 
+  const [onlyAbnormal, setOnlyAbnormal] = useState(false);
+  const visibleRows = onlyAbnormal ? rows.filter(r => r.level !== 'normal') : rows;
+
   return (
-    <Modal title={title} open={open} onCancel={onClose} footer={null} width={920} destroyOnHidden>
-      {rows.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="两侧均无数据" />
+    <Modal
+      title={
+        <Space wrap>
+          <span>{title}</span>
+          <Segmented
+            size="small"
+            value={onlyAbnormal ? 'abnormal' : 'all'}
+            onChange={v => setOnlyAbnormal(v === 'abnormal')}
+            options={[
+              { label: `全部（${rows.length}）`, value: 'all' },
+              { label: `仅看异常（${rows.filter(r => r.level !== 'normal').length}）`, value: 'abnormal' },
+            ]}
+          />
+        </Space>
+      }
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={920}
+      destroyOnHidden
+    >
+      {visibleRows.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={onlyAbnormal ? '未发现异常字段' : '两侧均无数据'} />
       ) : (
         <Table
           size="small"
           bordered
           pagination={false}
           rowKey="key"
-          dataSource={rows}
-          rowClassName={row => (row.diff ? 'compare-diff-row' : '')}
+          dataSource={visibleRows}
+          rowClassName={row => (row.level === 'abnormal' ? 'compare-abnormal-row' : row.level === 'warning' ? 'compare-diff-row' : '')}
           scroll={{ x: 760, y: 520 }}
           columns={[
-            { title: '字段名', dataIndex: 'key', width: 220, render: v => <span className="mono">{v}</span> },
+            {
+              title: '字段名',
+              dataIndex: 'key',
+              width: 240,
+              render: (v, row) => (
+                <div>
+                  <span className="mono">{v}</span>
+                  {row.level === 'abnormal' && <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>异常</Tag>}
+                  {row.level === 'warning' && <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>需核对</Tag>}
+                  {row.level !== 'normal' && row.reason && <div className="compare-ai-reason">{row.reason}</div>}
+                </div>
+              ),
+            },
             { title: '左办件值', dataIndex: 'left', render: v => <span className="compare-cell-val">{v}</span> },
             { title: '右办件值', dataIndex: 'right', render: v => <span className="compare-cell-val">{v}</span> },
           ]}
@@ -110,46 +148,58 @@ function JsonDiffModal({
   );
 }
 
+type FilterMode = 'all' | 'diff' | 'ai-abnormal';
+
+function buildFieldRows(fields: FieldDef[], leftData: DataRecord | null | undefined, rightData: DataRecord | null | undefined) {
+  const known = new Set(fields.map(f => f.key));
+  const extraKeys = [...new Set([...Object.keys(leftData || {}), ...Object.keys(rightData || {})])].filter(
+    k => !known.has(k) && k !== 'uuid',
+  );
+  const allFields: FieldDef[] = [...fields, ...extraKeys.map(k => ({ key: k, label: k }))];
+  return allFields.map(f => {
+    const leftRaw = leftData?.[f.key];
+    const rightRaw = rightData?.[f.key];
+    const left = displayVal(leftRaw);
+    const right = displayVal(rightRaw);
+    return {
+      key: f.key,
+      label: f.label,
+      isJson: !!f.isJson,
+      leftRaw,
+      rightRaw,
+      left,
+      right,
+      diff: left !== right,
+    };
+  });
+}
+
 function DiffTable({
   fields,
   leftData,
   rightData,
-  onlyDiff,
+  filterMode,
+  aiMap,
+  keyPrefix = '',
   onOpenJson,
 }: {
   fields: FieldDef[];
   leftData: DataRecord | null | undefined;
   rightData: DataRecord | null | undefined;
-  onlyDiff: boolean;
+  filterMode: FilterMode;
+  aiMap?: Record<string, AiCompareItemResult>;
+  keyPrefix?: string;
   onOpenJson: (title: string, left: unknown, right: unknown) => void;
 }) {
   const rows = useMemo(() => {
-    const known = new Set(fields.map(f => f.key));
-    const extraKeys = [...new Set([...Object.keys(leftData || {}), ...Object.keys(rightData || {})])].filter(
-      k => !known.has(k) && k !== 'uuid',
-    );
-    const allFields: FieldDef[] = [
-      ...fields,
-      ...extraKeys.map(k => ({ key: k, label: k })),
-    ];
-    const mapped = allFields.map(f => {
-      const leftRaw = leftData?.[f.key];
-      const rightRaw = rightData?.[f.key];
-      const left = displayVal(leftRaw);
-      const right = displayVal(rightRaw);
-      return {
-        key: f.key,
-        label: f.label,
-        isJson: !!f.isJson,
-        leftRaw,
-        rightRaw,
-        left,
-        right,
-        diff: left !== right,
-      };
-    });
-    return onlyDiff ? mapped.filter(row => row.diff) : mapped;
-  }, [fields, leftData, rightData, onlyDiff]);
+    const mapped = buildFieldRows(fields, leftData, rightData).map(row => ({
+      ...row,
+      ai: aiMap?.[keyPrefix + row.key],
+    }));
+    if (filterMode === 'diff') return mapped.filter(row => row.diff);
+    if (filterMode === 'ai-abnormal') return mapped.filter(row => row.ai && (row.ai.level === 'abnormal' || row.ai.level === 'warning'));
+    return mapped;
+  }, [fields, leftData, rightData, filterMode, aiMap, keyPrefix]);
 
   return (
     <Table
@@ -158,19 +208,44 @@ function DiffTable({
       pagination={false}
       rowKey="key"
       dataSource={rows}
-      rowClassName={row => (row.diff ? 'compare-diff-row' : '')}
-      locale={{ emptyText: onlyDiff ? '当前视图没有差异字段' : '暂无字段数据' }}
+      rowClassName={row => {
+        if (row.ai?.level === 'abnormal') return 'compare-abnormal-row';
+        if (row.ai?.level === 'warning') return 'compare-diff-row';
+        if (row.ai?.level === 'normal') return '';
+        return row.diff ? 'compare-diff-row' : '';
+      }}
+      locale={{
+        emptyText:
+          filterMode === 'ai-abnormal'
+            ? 'AI 未发现异常或需核对字段'
+            : filterMode === 'diff'
+              ? '当前视图没有差异字段'
+              : '暂无字段数据',
+      }}
       scroll={{ x: 760 }}
       columns={[
         {
           title: '字段名',
           dataIndex: 'label',
-          width: 210,
+          width: 250,
           render: (label, row) => (
-            <span title={row.key} style={{ fontWeight: 500 }}>
-              {label}
-              {row.diff && <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>差异</Tag>}
-            </span>
+            <div>
+              <span title={row.key} style={{ fontWeight: 500 }}>
+                {label}
+              </span>
+              {row.ai ? (
+                row.ai.level === 'abnormal' ? (
+                  <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>异常</Tag>
+                ) : row.ai.level === 'warning' ? (
+                  <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>需核对</Tag>
+                ) : null
+              ) : row.diff ? (
+                <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>差异</Tag>
+              ) : null}
+              {row.ai && row.ai.level !== 'normal' && row.ai.reason && (
+                <div className="compare-ai-reason">{row.ai.reason}</div>
+              )}
+            </div>
           ),
         },
         {
@@ -210,7 +285,6 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
   const [cases, setCases] = useState<LoadedCase[]>([]);
   const [leftId, setLeftId] = useState<string>('');
   const [rightId, setRightId] = useState<string>('');
-  const [comparing, setComparing] = useState(false);
 
   // 添加办件弹窗
   const [modalOpen, setModalOpen] = useState(false);
@@ -220,10 +294,14 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
   const [form] = Form.useForm<{ env: LoginEnv; applyNo: string; userId: string }>();
   const pending = useRef<AbortController | null>(null);
 
-  // 比对视图状态
+  // 比对视图状态：idle（卡片选择） | loading（全事项比对中） | ready（展示比对结果）
+  const [viewStage, setViewStage] = useState<'idle' | 'loading' | 'ready'>('idle');
   const [selectedNav, setSelectedNav] = useState('main');
   const [activeSubTab, setActiveSubTab] = useState('baseInfo');
-  const [onlyDiff, setOnlyDiff] = useState(false);
+  const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [fullResult, setFullResult] = useState<AiCompareFullResult | null>(null);
+  const [compareError, setCompareError] = useState('');
+  const comparePending = useRef<AbortController | null>(null);
   const [jsonModal, setJsonModal] = useState<{ open: boolean; title: string; left: unknown; right: unknown }>({
     open: false,
     title: '',
@@ -275,7 +353,10 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
       const next = old.filter(item => item.localId !== localId);
       if (leftId === localId) setLeftId(next.find(x => x.localId !== rightId)?.localId || '');
       if (rightId === localId) setRightId(next.find(x => x.localId !== leftId)?.localId || '');
-      if (next.length < 2) setComparing(false);
+      if (next.length < 2) {
+        setViewStage('idle');
+        setFullResult(null);
+      }
       return next;
     });
   }
@@ -344,10 +425,26 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
       }
       return map;
     };
+    const fileExt = (name: unknown) => {
+      const s = String(name ?? '').trim().toLowerCase();
+      const idx = s.lastIndexOf('.');
+      return idx > 0 ? s.slice(idx) : '';
+    };
+    const hasVal = (v: unknown) => {
+      const s = displayVal(v);
+      return Boolean(s && s !== '—');
+    };
     const leftByCode = groupByCode(leftList);
     const rightByCode = groupByCode(rightList);
     const allCodes = [...new Set([...leftByCode.keys(), ...rightByCode.keys()])];
-    const rows: { key: string; stuffCode: string; left: DataRecord | null; right: DataRecord | null; diff: boolean }[] = [];
+    const rows: {
+      key: string;
+      stuffCode: string;
+      left: DataRecord | null;
+      right: DataRecord | null;
+      abnormal: boolean;
+      reason: string;
+    }[] = [];
     for (const code of allCodes) {
       const l = leftByCode.get(code) || [];
       const r = rightByCode.get(code) || [];
@@ -355,15 +452,124 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
       for (let i = 0; i < len; i++) {
         const left = l[i] || null;
         const right = r[i] || null;
-        const diff =
-          displayVal(left?.stuffName) !== displayVal(right?.stuffName) ||
-          displayVal(left?.fileName) !== displayVal(right?.fileName) ||
-          displayVal(left?.fileId) !== displayVal(right?.fileId);
-        rows.push({ key: `${code}_${i}`, stuffCode: code || '—', left, right, diff });
+        let abnormal = false;
+        let reason = '';
+        if (!left || !right) {
+          abnormal = true;
+          reason = !left ? '左办件缺少该材料' : '右办件缺少该材料';
+        } else if (displayVal(left.stuffName) !== displayVal(right.stuffName)) {
+          abnormal = true;
+          reason = '材料名称不一致';
+        } else if (hasVal(left.fileId) !== hasVal(right.fileId) || hasVal(left.fileName) !== hasVal(right.fileName)) {
+          abnormal = true;
+          reason = '一侧缺少文件或文件ID';
+        } else if (fileExt(left.fileName) !== fileExt(right.fileName)) {
+          abnormal = true;
+          reason = `文件格式不一致（${fileExt(left.fileName) || '无后缀'} vs ${fileExt(right.fileName) || '无后缀'}）`;
+        } else if (displayVal(left.idCardType) !== displayVal(right.idCardType)) {
+          abnormal = true;
+          reason = '证件类型不一致';
+        }
+        rows.push({ key: `${code}_${i}`, stuffCode: code || '—', left, right, abnormal, reason });
       }
     }
-    return onlyDiff ? rows.filter(r => r.diff) : rows;
-  }, [leftItem, rightItem, onlyDiff]);
+    return filterMode === 'diff' || filterMode === 'ai-abnormal' ? rows.filter(r => r.abnormal) : rows;
+  }, [leftItem, rightItem, filterMode]);
+
+  const scopeAiMap = useMemo(() => {
+    if (!fullResult) return undefined;
+    const map: Record<string, AiCompareItemResult> = {};
+    for (const item of fullResult.items) {
+      if (item.scopeKey === selectedNav) map[item.key] = item;
+    }
+    return map;
+  }, [fullResult, selectedNav]);
+
+  const abnormalCountByScope = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (!fullResult) return counts;
+    for (const item of fullResult.items) {
+      if (item.level === 'abnormal') counts[item.scopeKey] = (counts[item.scopeKey] || 0) + 1;
+    }
+    return counts;
+  }, [fullResult]);
+
+  async function startFullCompare() {
+    if (!leftCase || !rightCase) return;
+    comparePending.current?.abort();
+    const controller = new AbortController();
+    comparePending.current = controller;
+    setViewStage('loading');
+    setCompareError('');
+    setFullResult(null);
+    setSelectedNav('main');
+    setActiveSubTab('baseInfo');
+    setFilterMode('all');
+
+    try {
+      const allFields: { scopeKey: string; scopeLabel: string; key: string; label: string; left: string; right: string }[] = [];
+      // 1. 主表
+      for (const row of buildFieldRows(mainFields, getMain(leftCase.caseData), getMain(rightCase.caseData))) {
+        if (row.diff) {
+          allFields.push({
+            scopeKey: 'main',
+            scopeLabel: '主表信息',
+            key: row.key,
+            label: row.label,
+            left: row.left.slice(0, 1000),
+            right: row.right.slice(0, 1000),
+          });
+        }
+      }
+      // 2. 全部子事项（基本信息 + 字段信息）
+      for (const nav of navItems) {
+        if (nav.key === 'main' || nav.disabled) continue;
+        const lItem = getItems(leftCase.caseData).find(i => normalizeItemCode(i.itemCode) === nav.key) || null;
+        const rItem = getItems(rightCase.caseData).find(i => normalizeItemCode(i.itemCode) === nav.key) || null;
+        for (const row of buildFieldRows(baseInfoFields, lItem?.baseInfo, rItem?.baseInfo)) {
+          if (row.diff) {
+            allFields.push({
+              scopeKey: nav.key,
+              scopeLabel: nav.label,
+              key: `baseInfo.${row.key}`,
+              label: `基本信息·${row.label}`,
+              left: row.left.slice(0, row.isJson ? 4000 : 1000),
+              right: row.right.slice(0, row.isJson ? 4000 : 1000),
+            });
+          }
+        }
+        const fMap = FIELD_DATA_MAP[nav.key] || {};
+        const fDefs: FieldDef[] = Object.entries(fMap)
+          .filter(([k]) => k !== 'uuid')
+          .map(([k, label]) => ({ key: k, label, isJson: k === 'display' }));
+        for (const row of buildFieldRows(fDefs, lItem?.fieldData, rItem?.fieldData)) {
+          if (row.diff) {
+            allFields.push({
+              scopeKey: nav.key,
+              scopeLabel: nav.label,
+              key: `fieldData.${row.key}`,
+              label: `字段·${row.label}`,
+              left: row.left.slice(0, row.isJson ? 4000 : 1000),
+              right: row.right.slice(0, row.isJson ? 4000 : 1000),
+            });
+          }
+        }
+      }
+
+      const res = await api<AiCompareFullResult>(
+        '/birth/compare-ai',
+        { scene: 'birth-case-compare', fields: allFields.slice(0, 2000) },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      setFullResult(res);
+      setViewStage('ready');
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setCompareError(errorMessage(err));
+      setViewStage('ready');
+    }
+  }
 
   const openJson = (title: string, left: unknown, right: unknown) => setJsonModal({ open: true, title, left, right });
 
@@ -372,16 +578,22 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
       <div className="page-title">
         <div>
           <h1>办件比对</h1>
-          <p>按办件编码与登录账号自动拉取两个办件详细数据，逐项比对主表、子事项字段与材料</p>
+          <p>按办件编码与登录账号自动拉取办件数据，先程序预筛确定性差异，再将不确定字段交由 AI 语义判定</p>
         </div>
-        {comparing && (
-          <Button icon={<ArrowLeftOutlined aria-hidden />} onClick={() => setComparing(false)}>
+        {viewStage !== 'idle' && (
+          <Button
+            icon={<ArrowLeftOutlined aria-hidden />}
+            onClick={() => {
+              comparePending.current?.abort();
+              setViewStage('idle');
+            }}
+          >
             返回办件卡片
           </Button>
         )}
       </div>
 
-      {!comparing ? (
+      {viewStage === 'idle' ? (
         <div className="results-stack">
           <Section
             title={
@@ -457,17 +669,18 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                   type="primary"
                   size="large"
                   icon={<DiffOutlined aria-hidden />}
-                  onClick={() => {
-                    setSelectedNav('main');
-                    setActiveSubTab('baseInfo');
-                    setComparing(true);
-                  }}
+                  onClick={() => void startFullCompare()}
                 >
                   开始比对
                 </Button>
               </Space>
             </div>
           )}
+        </div>
+      ) : viewStage === 'loading' ? (
+        <div className="query-loading" style={{ minHeight: 360 }}>
+          <Spin size="large" />
+          <div style={{ marginTop: 12, color: '#5e6f86', fontSize: 13 }}>比对中</div>
         </div>
       ) : leftCase && rightCase ? (
         <div className="results-stack">
@@ -492,29 +705,66 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
               </Space>
             }
             extra={
-              <Space>
-                <span className="muted">仅看差异</span>
-                <Switch size="small" checked={onlyDiff} onChange={setOnlyDiff} />
+              <Space wrap>
+                <Segmented
+                  size="small"
+                  value={filterMode}
+                  onChange={v => setFilterMode(v as FilterMode)}
+                  options={[
+                    { label: '全部', value: 'all' },
+                    { label: '字面差异', value: 'diff' },
+                    { label: '仅看异常', value: 'ai-abnormal', disabled: !fullResult },
+                  ]}
+                />
+                <Button size="small" icon={<ReloadOutlined aria-hidden />} onClick={() => void startFullCompare()}>
+                  重新比对
+                </Button>
               </Space>
             }
           >
+            {compareError && (
+              <div style={{ marginBottom: 14 }}>
+                <ErrorState message={`AI 语义分析未完成（已保留字面比对）：${compareError}`} retry={() => void startFullCompare()} />
+              </div>
+            )}
+            {fullResult && (
+              <Alert
+                type={fullResult.stats.abnormal > 0 ? 'error' : fullResult.stats.warning > 0 ? 'warning' : 'success'}
+                showIcon
+                style={{ marginBottom: 14 }}
+                title={
+                  <Space wrap>
+                    <span>{fullResult.summary}</span>
+                    {fullResult.stats.abnormal > 0 && <Tag color="red">异常 {fullResult.stats.abnormal}</Tag>}
+                    {fullResult.stats.warning > 0 && <Tag color="orange">需核对 {fullResult.stats.warning}</Tag>}
+                    <span className="muted">
+                      （程序预筛 {fullResult.stats.ruleDecided} 项{fullResult.modelName && fullResult.stats.aiDecided > 0 ? ` · ${fullResult.modelName} 复核 ${fullResult.stats.aiDecided} 项` : ''}）
+                    </span>
+                  </Space>
+                }
+              />
+            )}
             <div className="compare-layout">
               <aside className="compare-nav">
-                {navItems.map(item => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    disabled={item.disabled}
-                    className={`compare-nav-item ${selectedNav === item.key ? 'active' : ''}`}
-                    onClick={() => {
-                      setSelectedNav(item.key);
-                      setActiveSubTab('baseInfo');
-                    }}
-                  >
-                    {item.key === 'main' && <FileTextOutlined aria-hidden />}
-                    <span>{item.label}</span>
-                  </button>
-                ))}
+                {navItems.map(item => {
+                  const abCount = abnormalCountByScope[item.key] || 0;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      disabled={item.disabled}
+                      className={`compare-nav-item ${selectedNav === item.key ? 'active' : ''}`}
+                      onClick={() => {
+                        setSelectedNav(item.key);
+                        setActiveSubTab('baseInfo');
+                      }}
+                    >
+                      {item.key === 'main' && <FileTextOutlined aria-hidden />}
+                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
+                      {abCount > 0 && <Badge count={abCount} size="small" />}
+                    </button>
+                  );
+                })}
               </aside>
               <div className="compare-content">
                 {selectedNav === 'main' ? (
@@ -522,7 +772,8 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                     fields={mainFields}
                     leftData={getMain(leftCase.caseData)}
                     rightData={getMain(rightCase.caseData)}
-                    onlyDiff={onlyDiff}
+                    filterMode={filterMode}
+                    aiMap={scopeAiMap}
                     onOpenJson={openJson}
                   />
                 ) : (
@@ -538,7 +789,9 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                             fields={baseInfoFields}
                             leftData={leftItem?.baseInfo}
                             rightData={rightItem?.baseInfo}
-                            onlyDiff={onlyDiff}
+                            filterMode={filterMode}
+                            aiMap={scopeAiMap}
+                            keyPrefix="baseInfo."
                             onOpenJson={openJson}
                           />
                         ),
@@ -551,7 +804,9 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                             fields={fieldDataFields}
                             leftData={leftItem?.fieldData}
                             rightData={rightItem?.fieldData}
-                            onlyDiff={onlyDiff}
+                            filterMode={filterMode}
+                            aiMap={scopeAiMap}
+                            keyPrefix="fieldData."
                             onOpenJson={openJson}
                           />
                         ),
@@ -566,11 +821,26 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                             pagination={false}
                             rowKey="key"
                             dataSource={materialRows}
-                            rowClassName={row => (row.diff ? 'compare-diff-row' : '')}
-                            locale={{ emptyText: onlyDiff ? '当前事项材料无差异' : '暂无材料数据' }}
+                            rowClassName={row => (row.abnormal ? 'compare-abnormal-row' : '')}
+                            locale={{ emptyText: filterMode === 'all' ? '暂无材料数据' : '当前事项材料无异常' }}
                             scroll={{ x: 760 }}
                             columns={[
-                              { title: '材料编码', dataIndex: 'stuffCode', width: 160, render: v => <span className="mono">{v}</span> },
+                              {
+                                title: '材料编码',
+                                dataIndex: 'stuffCode',
+                                width: 190,
+                                render: (v, row) => (
+                                  <div>
+                                    <span className="mono">{v}</span>
+                                    {row.abnormal && (
+                                      <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>异常</Tag>
+                                    )}
+                                    {row.abnormal && row.reason && (
+                                      <div className="compare-ai-reason">{row.reason}</div>
+                                    )}
+                                  </div>
+                                ),
+                              },
                               {
                                 title: '左办件',
                                 render: (_, row) =>

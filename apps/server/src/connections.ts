@@ -4,12 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { birthFeatureDefinitions } from '@zhiban/contracts';
 import type {
+  AiModelInput,
+  AiModelSettings,
   BirthFeatureId,
   ConnectionInput,
   ConnectionSettings,
   ConnectionSystem,
   GatewayEnv,
   GatewayFeatureInput,
+  PublicAiModel,
   PublicConnection,
   PublicGatewayEnv,
   PublicGatewayFeature,
@@ -105,6 +108,15 @@ const profileSchema = z.object({
   allCategories: z.enum(['omit', 'empty']).nullable().default(null),
 });
 
+const aiModelSchema = z.object({
+  id: z.string(),
+  name: z.string().trim().min(1).max(60),
+  baseUrl: z.string().max(512),
+  model: z.string().trim().min(1).max(120),
+  apiKey: z.string().max(512).default(''),
+  temperature: z.number().min(0).max(2).default(0.1),
+});
+
 const fileSchema = z.object({
   version: z.literal(4),
   revision: z.string(),
@@ -112,9 +124,12 @@ const fileSchema = z.object({
   active: z.object({ cases: z.string().optional(), certificates: z.string().optional() }).default({}),
   gateway: wandaGatewaySchema,
   gatewayFeatures: z.record(z.string(), gatewayFeatureSchema),
+  aiModels: z.array(aiModelSchema).default([]),
+  activeModelId: z.string().default(''),
 });
 
 type Profile = z.infer<typeof profileSchema>;
+export type AiModelProfile = z.infer<typeof aiModelSchema>;
 type GatewayEnvData = z.infer<typeof gatewayEnvSchema>;
 type GatewayFeatureData = z.infer<typeof gatewayFeatureSchema>;
 type GatewayFeatureEnvData = z.infer<typeof gatewayFeatureEnvSchema>;
@@ -280,7 +295,7 @@ function migrateV3ToV4(raw: Record<string, unknown>): FileData {
   if (rawActive.cases && profiles.some(p => p.id === rawActive.cases && p.system === 'cases')) active.cases = rawActive.cases;
   if (rawActive.certificates && profiles.some(p => p.id === rawActive.certificates && p.system === 'certificates')) active.certificates = rawActive.certificates;
 
-  return { version: 4, revision: randomUUID(), profiles, active, gateway, gatewayFeatures };
+  return { version: 4, revision: randomUUID(), profiles, active, gateway, gatewayFeatures, aiModels: [], activeModelId: '' };
 }
 
 function migrateV2ToV4(raw: Record<string, unknown>): FileData {
@@ -328,7 +343,7 @@ function migrateV2ToV4(raw: Record<string, unknown>): FileData {
   const certId = rawBindings['certificates.query'] || rawBindings['certificates.original'] || rawBindings['certificates.thumbnail'];
   if (caseId && profiles.some(p => p.id === caseId && p.system === 'cases')) active.cases = caseId;
   if (certId && profiles.some(p => p.id === certId && p.system === 'certificates')) active.certificates = certId;
-  return { version: 4, revision: randomUUID(), profiles, active, gateway: emptyGateway(), gatewayFeatures: ensureAllFeatures() };
+  return { version: 4, revision: randomUUID(), profiles, active, gateway: emptyGateway(), gatewayFeatures: ensureAllFeatures(), aiModels: [], activeModelId: '' };
 }
 
 function importLegacy(path: string): FileData {
@@ -371,7 +386,7 @@ function importLegacy(path: string): FileData {
       active[system] = id;
     }
   }
-  return { version: 4, revision: randomUUID(), profiles, active, gateway: emptyGateway(), gatewayFeatures: ensureAllFeatures() };
+  return { version: 4, revision: randomUUID(), profiles, active, gateway: emptyGateway(), gatewayFeatures: ensureAllFeatures(), aiModels: [], activeModelId: '' };
 }
 
 export function createConnectionStore(
@@ -656,6 +671,52 @@ export function createConnectionStore(
         },
       });
       return summary();
+    },
+    aiModelSummary(): AiModelSettings {
+      const models: PublicAiModel[] = data.aiModels.map(m => ({
+        id: m.id,
+        name: m.name,
+        baseUrl: m.baseUrl,
+        model: m.model,
+        hasApiKey: !!m.apiKey,
+        temperature: m.temperature,
+      }));
+      return { models, activeModelId: data.activeModelId };
+    },
+    saveAiModel(input: AiModelInput, id: string = randomUUID()): AiModelSettings {
+      const old = data.aiModels.find(m => m.id === id);
+      const baseUrl = normalizeBaseUrl(input.baseUrl);
+      if (!baseUrl) throw new AppError('ENDPOINT_URL', '请填写完整的模型 Base URL');
+      const apiKey = input.clearApiKey ? '' : input.apiKey?.length ? input.apiKey : old?.apiKey || '';
+      const nextModel = aiModelSchema.parse({
+        id,
+        name: input.name,
+        baseUrl,
+        model: input.model,
+        apiKey,
+        temperature: input.temperature ?? 0.1,
+      });
+      const aiModels = old ? data.aiModels.map(m => (m.id === id ? nextModel : m)) : [...data.aiModels, nextModel];
+      const activeModelId = data.activeModelId && aiModels.some(m => m.id === data.activeModelId) ? data.activeModelId : nextModel.id;
+      persist({ ...data, revision: randomUUID(), aiModels, activeModelId });
+      return this.aiModelSummary();
+    },
+    removeAiModel(id: string): AiModelSettings {
+      const aiModels = data.aiModels.filter(m => m.id !== id);
+      const activeModelId = data.activeModelId === id ? aiModels[0]?.id || '' : data.activeModelId;
+      persist({ ...data, revision: randomUUID(), aiModels, activeModelId });
+      return this.aiModelSummary();
+    },
+    setActiveAiModel(id: string): AiModelSettings {
+      if (id && !data.aiModels.some(m => m.id === id)) throw new AppError('NOT_FOUND', '未找到该模型配置', 404);
+      persist({ ...data, revision: randomUUID(), activeModelId: id });
+      return this.aiModelSummary();
+    },
+    resolveAiModel(id?: string): AiModelProfile {
+      const targetId = id || data.activeModelId;
+      const found = data.aiModels.find(m => m.id === targetId) || data.aiModels[0];
+      if (!found) throw new AppError('AI_MODEL_REQUIRED', '尚未配置 AI 模型，请先打开「工作台配置 → 模型配置」添加模型', 409);
+      return { ...found };
     },
     resolve(): RuntimeConnections {
       const caseProfile = data.profiles.find(p => p.id === data.active.cases && p.system === 'cases');
