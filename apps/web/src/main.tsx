@@ -12,10 +12,12 @@ import {
   HeartOutlined,
   IdcardOutlined,
   KeyOutlined,
+  LockOutlined,
   ReadOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   TeamOutlined,
+  ToolOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import type { Bootstrap, ConnectionSettings } from '@zhiban/contracts';
@@ -28,6 +30,7 @@ import { HukouPage } from './hukou.tsx';
 import { PersonBasicPage, MarriagePage, DeliveryPage } from './birth.tsx';
 import { BirthComparePage } from './birth-compare.tsx';
 import { LoginHelperPage, LoginAccountsPage } from './login-helper.tsx';
+import { CryptoPage } from './crypto.tsx';
 import { ErrorState } from './components.tsx';
 import './styles.css';
 
@@ -72,6 +75,12 @@ const navigation = [
     ],
   },
   {
+    key: 'mod-tools',
+    icon: <ToolOutlined />,
+    label: '常用工具',
+    children: [{ key: 'crypto', icon: <LockOutlined />, label: '加解密' }],
+  },
+  {
     key: 'mod-settings',
     icon: <SettingOutlined />,
     label: '工作台配置',
@@ -91,6 +100,7 @@ const parentModuleOf: Record<string, string> = {
   'birth-compare': 'mod-birth',
   'login-helper': 'mod-login',
   'login-accounts': 'mod-login',
+  crypto: 'mod-tools',
   connections: 'mod-settings',
 };
 
@@ -107,6 +117,7 @@ const titles: Record<string, [string, string]> = {
   'birth-compare': ['出生一件事', '办件比对'],
   'login-helper': ['登录助手', '快捷登录'],
   'login-accounts': ['登录助手', '账号管理'],
+  crypto: ['常用工具', '加解密'],
   connections: ['工作台配置', '连接配置'],
 };
 const activePage = () => (Object.hasOwn(titles, location.hash.slice(1)) ? location.hash.slice(1) : 'cases');
@@ -204,6 +215,8 @@ function Workbench() {
             <LoginHelperPage accounts={bootstrap.loginAccounts} />
           ) : active === 'login-accounts' ? (
             <LoginAccountsPage accounts={bootstrap.loginAccounts} update={loginAccounts => setBootstrap({ ...bootstrap, loginAccounts })} />
+          ) : active === 'crypto' ? (
+            <CryptoPage />
           ) : (
             <CodesPage codes={bootstrap.codes} update={codes => setBootstrap({ ...bootstrap, codes })} />
           )}

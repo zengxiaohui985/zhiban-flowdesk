@@ -35,6 +35,30 @@ export const birthCompareFetchInput = z.object({
   userId: z.string().trim().min(1, '请填写 userId').max(120),
   env: loginEnv,
 });
+export const cryptoAlgorithm = z.enum(['aes', 'sm4']);
+export const cryptoMode = z.enum(['ecb', 'cbc']);
+export const cryptoEncoding = z.enum(['hex', 'base64']);
+export const cryptoActionInput = z.object({
+  text: z.string().min(1, '请输入文本'),
+  key: z.string().min(1, '请输入密钥').max(256),
+  algorithm: cryptoAlgorithm.default('sm4'),
+  mode: cryptoMode.default('ecb'),
+  encoding: cryptoEncoding.default('hex'),
+  iv: z.string().max(64).optional(),
+});
+export const cryptoSmartInput = z.object({
+  text: z.string().min(1, '请输入需要识别的文本'),
+  key: z.string().min(1, '请先输入密钥').max(256),
+  iv: z.string().max(64).optional(),
+});
+export const cryptoKeyInput = z.object({
+  name: z.string().trim().min(1, '请填写密钥名称').max(60),
+  algorithm: cryptoAlgorithm,
+  mode: cryptoMode.default('ecb'),
+  encoding: cryptoEncoding.default('hex'),
+  keyValue: z.string().min(1, '请填写密钥').max(256),
+  iv: z.string().max(64).optional(),
+});
 export const codeInput = z.object({ name: z.string().trim().min(1, '请填写证照名称').max(50), code: z.string().trim().min(1, '请填写证照编码').max(100) });
 export const recordSchema = z.record(z.string(), z.unknown());
 export const caseRecordSchema = z.object({ applyNo: z.string(), itemName: z.string() }).passthrough();
@@ -73,6 +97,17 @@ export type BirthCompareFetchInput = z.infer<typeof birthCompareFetchInput>;
 export type LoginAccount = { id: string; name: string; userId: string; userType: LoginUserType };
 export type LoginTokenResult = { env: LoginEnv; targetOrigin: string; userId: string; userType: LoginUserType; token: string; loginUrl: string };
 export type BirthCompareCaseResult = { env: LoginEnv; targetOrigin: string; applyNo: string; userId: string; caseData: DataRecord };
+export type CryptoAlgorithm = z.infer<typeof cryptoAlgorithm>;
+export type CryptoMode = z.infer<typeof cryptoMode>;
+export type CryptoEncoding = z.infer<typeof cryptoEncoding>;
+export type CryptoActionInput = z.infer<typeof cryptoActionInput>;
+export type CryptoSmartInput = z.infer<typeof cryptoSmartInput>;
+export type CryptoKeyInput = z.infer<typeof cryptoKeyInput>;
+export type CryptoKeyItem = { id: string; name: string; algorithm: CryptoAlgorithm; mode: CryptoMode; encoding: CryptoEncoding; keyValue: string; iv: string };
+export type CryptoHistoryItem = { id: string; action: 'encrypt' | 'decrypt' | 'smart'; algorithm: string; mode: string; encoding: string; input: string; output: string; keyValue: string; iv: string; createdAt: number };
+export type CryptoSmartHit = { value: string; index: number; algorithm: string; plaintext: string };
+export type CryptoSmartResult = { hits: CryptoSmartHit[]; restored: string; scanned: number; truncated: boolean };
+export type CryptoDecryptResult = { kind: 'plain'; output: string; algorithm: string } | ({ kind: 'smart' } & CryptoSmartResult);
 export type CodeInput = z.infer<typeof codeInput>;
 export type CertCode = { id: string; name: string; code: string | null };
 export type Resource<T> = { status: 'ready'; data: T } | { status: 'error'; error: { code: string; message: string } };

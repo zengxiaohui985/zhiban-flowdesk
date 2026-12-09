@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { CertCode, CodeInput, LoginAccount, LoginAccountInput } from '@zhiban/contracts';
+import type { CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput } from '@zhiban/contracts';
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -43,6 +43,44 @@ export function createStore(path: string) {
     },
     removeAccount(id: string) {
       if (!db.prepare('DELETE FROM login_accounts WHERE id=?').run(id).changes) throw new AppError('NOT_FOUND', '该账号已被删除', 404);
+    },
+    listCryptoKeys(): CryptoKeyItem[] {
+      return db.prepare('SELECT id,name,algorithm,mode,encoding,key_value AS keyValue,iv FROM crypto_keys ORDER BY rowid DESC').all() as CryptoKeyItem[];
+    },
+    saveCryptoKey(input: CryptoKeyInput, id: string = randomUUID()): CryptoKeyItem {
+      const iv = input.iv?.trim() || '';
+      db.prepare('INSERT INTO crypto_keys (id,name,algorithm,mode,encoding,key_value,iv) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,algorithm=excluded.algorithm,mode=excluded.mode,encoding=excluded.encoding,key_value=excluded.key_value,iv=excluded.iv').run(id, input.name, input.algorithm, input.mode, input.encoding, input.keyValue, iv);
+      return { id, name: input.name, algorithm: input.algorithm, mode: input.mode, encoding: input.encoding, keyValue: input.keyValue, iv };
+    },
+    removeCryptoKey(id: string) {
+      if (!db.prepare('DELETE FROM crypto_keys WHERE id=?').run(id).changes) throw new AppError('NOT_FOUND', '该密钥已被删除', 404);
+    },
+    listCryptoHistory(): CryptoHistoryItem[] {
+      return db.prepare('SELECT id,action,algorithm,mode,encoding,input_text AS input,output_text AS output,key_value AS keyValue,iv,created_at AS createdAt FROM crypto_history ORDER BY created_at DESC LIMIT 20').all() as CryptoHistoryItem[];
+    },
+    addCryptoHistory(item: Omit<CryptoHistoryItem, 'id' | 'createdAt'>): CryptoHistoryItem {
+      const id = randomUUID();
+      const createdAt = Date.now();
+      db.prepare('INSERT INTO crypto_history (id,action,algorithm,mode,encoding,input_text,output_text,key_value,iv,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run(
+        id,
+        item.action,
+        item.algorithm,
+        item.mode,
+        item.encoding,
+        item.input.slice(0, 2000),
+        item.output.slice(0, 2000),
+        item.keyValue.slice(0, 128),
+        item.iv.slice(0, 64),
+        createdAt,
+      );
+      db.prepare('DELETE FROM crypto_history WHERE id NOT IN (SELECT id FROM crypto_history ORDER BY created_at DESC LIMIT 30)').run();
+      return { id, ...item, input: item.input.slice(0, 2000), output: item.output.slice(0, 2000), createdAt };
+    },
+    removeCryptoHistory(id: string) {
+      db.prepare('DELETE FROM crypto_history WHERE id=?').run(id);
+    },
+    clearCryptoHistory() {
+      db.prepare('DELETE FROM crypto_history').run();
     },
     close() { db.close(); },
   };

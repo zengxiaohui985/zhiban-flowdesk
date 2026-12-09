@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginTokenInput, birthCompareFetchInput, codeInput } from '@zhiban/contracts';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginTokenInput, birthCompareFetchInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, codeInput } from '@zhiban/contracts';
+import { encryptText, decryptText, smartDecryptText, DEFAULT_SM4_IV } from './crypto-engine.ts';
 import { AppError, publicError } from './errors.ts';
 import type { Service } from './service.ts';
 import type { createStore } from './store.ts';
@@ -23,7 +24,11 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
     if (c.req.path.startsWith('/api/')) c.header('Cache-Control', 'no-store');
   });
-  app.use('/api/*', bodyLimit({ maxSize: 32 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '提交内容过大' } }, 413) }));
+  app.use('/api/crypto/*', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '输入文本超过 2MB 上限' } }, 413) }));
+  app.use('/api/*', async (c, next) => {
+    if (c.req.path.startsWith('/api/crypto/')) return next();
+    return bodyLimit({ maxSize: 32 * 1024, onError: ctx => ctx.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '提交内容过大' } }, 413) })(c, next);
+  });
   app.onError((error, c) => {
     const status = error instanceof AppError ? error.status : 500;
     const pub = publicError(error);
@@ -64,6 +69,33 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.post('/api/login-accounts', async c => c.json(ok(store.saveAccount(await input(c.req, loginAccountInput))), 201));
   app.put('/api/login-accounts/:id', async c => c.json(ok(store.updateAccount(c.req.param('id'), await input(c.req, loginAccountInput)))));
   app.delete('/api/login-accounts/:id', c => { store.removeAccount(c.req.param('id')); return c.json(ok(null)); });
+  app.post('/api/crypto/encrypt', async c => {
+    const body = await input(c.req, cryptoActionInput);
+    const res = encryptText(body);
+    store.addCryptoHistory({ action: 'encrypt', algorithm: body.algorithm, mode: body.mode, encoding: body.encoding, input: body.text, output: res.output, keyValue: body.key, iv: body.iv || DEFAULT_SM4_IV });
+    return c.json(ok(res));
+  });
+  app.post('/api/crypto/decrypt', async c => {
+    const body = await input(c.req, cryptoActionInput);
+    const res = decryptText(body);
+    const out = res.kind === 'plain' ? res.output : res.restored;
+    store.addCryptoHistory({ action: res.kind === 'plain' ? 'decrypt' : 'smart', algorithm: body.algorithm, mode: body.mode, encoding: body.encoding, input: body.text, output: out, keyValue: body.key, iv: body.iv || DEFAULT_SM4_IV });
+    return c.json(ok(res));
+  });
+  app.post('/api/crypto/smart-decrypt', async c => {
+    const body = await input(c.req, cryptoSmartInput);
+    const res = smartDecryptText(body.text, body.key, body.iv);
+    if (res.hits.length > 0) {
+      store.addCryptoHistory({ action: 'smart', algorithm: 'sm4', mode: 'ecb', encoding: 'hex', input: body.text, output: res.restored, keyValue: body.key, iv: body.iv || DEFAULT_SM4_IV });
+    }
+    return c.json(ok(res));
+  });
+  app.get('/api/crypto/keys', c => c.json(ok(store.listCryptoKeys())));
+  app.post('/api/crypto/keys', async c => c.json(ok(store.saveCryptoKey(await input(c.req, cryptoKeyInput))), 201));
+  app.delete('/api/crypto/keys/:id', c => { store.removeCryptoKey(c.req.param('id')); return c.json(ok(null)); });
+  app.get('/api/crypto/history', c => c.json(ok(store.listCryptoHistory())));
+  app.delete('/api/crypto/history/:id', c => { store.removeCryptoHistory(c.req.param('id')); return c.json(ok(null)); });
+  app.delete('/api/crypto/history', c => { store.clearCryptoHistory(); return c.json(ok(null)); });
   function binary(file: { data: Uint8Array; type: string }, filename: string, preview: boolean) {
     const safe = filename.replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 180) || '材料';
     const inline = preview && (file.type === 'application/pdf' || file.type.startsWith('image/'));
