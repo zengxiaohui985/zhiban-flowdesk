@@ -40,8 +40,7 @@ export type ValueShape =
   | 'addr:detail'
   | 'addr:region'
   | 'cn:1'
-  | 'cn:short'
-  | 'cn:long'
+  | 'cn:text'
   | 'cn_mixed'
   | `digits:${number}`
   | `alnum:${number}`
@@ -62,8 +61,7 @@ const SAFE_SAME_SHAPES = new Set<ValueShape>([
   'decimal',
   'addr:detail',
   'addr:region',
-  'cn:short',
-  'cn:long',
+  'cn:text',
 ]);
 
 function toFlatString(val: unknown): string {
@@ -107,7 +105,7 @@ export function extractValueShape(raw: string): ValueShape {
     if (PURE_CN_TEXT_RE.test(s)) {
       const pureLen = s.replace(/\s+/g, '').length;
       if (pureLen === 1) return 'cn:1';
-      return pureLen <= 10 ? 'cn:short' : 'cn:long';
+      return 'cn:text';
     }
     return 'cn_mixed';
   }
