@@ -1,6 +1,7 @@
 import type { AiCompareLevel } from './index.ts';
 
 const TECH_ID_KEYS = new Set(['uuid', 'applyNo', 'subApplyNo', 'itemUuid']);
+export const FORM_PRINT_IGNORED_KEYS = new Set(['sdate', 'ssigndata', 'syear', 'smonth']);
 const NEGATIVE_STATUS_RE = /(失败|拒绝|驳回|退回|异常|未通过|错误|无效|不通过)/;
 const MASKED_RE = /\*{3,}/;
 const HAS_CN_RE = /[\u4e00-\u9fa5]/;
@@ -219,6 +220,7 @@ export function prefilterDiffField(
         const keys = [...new Set([...Object.keys(lRec), ...Object.keys(rRec)])];
         let abnormalCount = 0;
         for (const k of keys) {
+          if (rawKey === 'formPrint' && FORM_PRINT_IGNORED_KEYS.has(k)) continue;
           const lv = toFlatString(lRec[k]);
           const rv = toFlatString(rRec[k]);
           if (lv === rv) continue;

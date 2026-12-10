@@ -175,6 +175,16 @@ test('prefilterDiffField classifies deterministic diffs by value shape and leave
     right: '余',
   });
   assert.equal(semantic, null);
+
+  // 套打 JSON 忽略 sdate / ssigndata / syear / smonth
+  const formPrintIgnored = prefilterDiffField({
+    scopeKey: 'sub:01',
+    key: 'baseInfo.formPrint',
+    label: '基本信息·套打JSON',
+    left: JSON.stringify({ sdate: '10', ssigndata: '2026-12-10', syear: '2026', smonth: '12', xm: '余禹泽' }),
+    right: JSON.stringify({ sdate: '9', ssigndata: '', syear: '2025', smonth: '11', xm: '小乙' }),
+  });
+  assert.equal(formPrintIgnored?.level, 'normal');
 });
 
 test('analyzeFullCaseDiff merges enabled scene skills and skips LLM when no model or no enabled skills', async () => {

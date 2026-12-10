@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftOutlined, DeleteOutlined, DiffOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Alert, AutoComplete, Badge, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Spin, Table, Tabs, Tag } from 'antd';
-import { prefilterDiffField, type AiCompareFullResult, type AiCompareItemResult, type BirthCompareApplyItem, type BirthCompareCaseResult, type DataRecord, type LoginAccount, type LoginEnv } from '@zhiban/contracts';
+import { FORM_PRINT_IGNORED_KEYS, prefilterDiffField, type AiCompareFullResult, type AiCompareItemResult, type BirthCompareApplyItem, type BirthCompareCaseResult, type DataRecord, type LoginAccount, type LoginEnv } from '@zhiban/contracts';
 import { api, errorMessage } from './api.ts';
 import { ErrorState, Section } from './components.tsx';
 import {
@@ -65,12 +65,14 @@ function JsonDiffModal({
   title,
   leftRaw,
   rightRaw,
+  ignoredKeys,
   onClose,
 }: {
   open: boolean;
   title: string;
   leftRaw: unknown;
   rightRaw: unknown;
+  ignoredKeys?: Set<string>;
   onClose: () => void;
 }) {
   const rows = useMemo(() => {
@@ -93,12 +95,12 @@ function JsonDiffModal({
     return keys.map(key => {
       const left = displayVal(leftObj[key]);
       const right = displayVal(rightObj[key]);
-      if (left === right) return { key, left, right, level: 'normal' as const, reason: '' };
+      if (left === right || ignoredKeys?.has(key)) return { key, left, right, level: 'normal' as const, reason: '' };
       const judged = prefilterDiffField({ scopeKey: 'json', key, label: key, left, right });
       if (!judged) return { key, left, right, level: 'abnormal' as const, reason: '格式或口径不一致' };
       return { key, left, right, level: judged.level, reason: judged.reason };
     });
-  }, [leftRaw, rightRaw]);
+  }, [leftRaw, rightRaw, ignoredKeys]);
 
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
   const visibleRows = onlyAbnormal ? rows.filter(r => r.level !== 'normal') : rows;
@@ -1121,6 +1123,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
         title={jsonModal.title}
         leftRaw={jsonModal.left}
         rightRaw={jsonModal.right}
+        ignoredKeys={jsonModal.title.includes('（formPrint）') ? FORM_PRINT_IGNORED_KEYS : undefined}
         onClose={() => setJsonModal(old => ({ ...old, open: false }))}
       />
     </>

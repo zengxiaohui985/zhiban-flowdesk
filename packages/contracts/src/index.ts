@@ -347,4 +347,4 @@ export type ConnectionInput = {
   enterpriseHolderType?: string;
   allCategories?: 'omit' | 'empty' | null;
 };
-export { buildShapePair, extractValueShape, prefilterDiffField, type ValueShape } from './diff-rules.ts';
+export { buildShapePair, extractValueShape, FORM_PRINT_IGNORED_KEYS, prefilterDiffField, type ValueShape } from './diff-rules.ts';
