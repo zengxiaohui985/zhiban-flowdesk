@@ -314,9 +314,6 @@ export function CasePage({ bootstrap, applyNo, back, onConnectionsChange }: { bo
                 const code = typeof item.params.applyNo === 'string' ? item.params.applyNo : item.title;
                 jumpToApplyNo(code);
               }}
-              onRemove={id => {
-                void api('/query-history/case/' + id, undefined, { method: 'DELETE' }).then(() => setHistory(old => old.filter(h => h.id !== id))).catch(() => {});
-              }}
             />
           </Form.Item>
           <Form.Item>
@@ -597,9 +594,6 @@ export function BookPage({ bootstrap, onConnectionsChange }: { bootstrap: Bootst
                 const pageSize = typeof item.params.pageSize === 'number' ? item.params.pageSize : (bootstrap.sample?.pageSize || 10);
                 form.setFieldsValue({ targetNo });
                 void search({ targetNo, pageNo: 1, pageSize });
-              }}
-              onRemove={id => {
-                void api('/query-history/book/' + id, undefined, { method: 'DELETE' }).then(() => setHistory(old => old.filter(h => h.id !== id))).catch(() => {});
               }}
             />
           </Form.Item>

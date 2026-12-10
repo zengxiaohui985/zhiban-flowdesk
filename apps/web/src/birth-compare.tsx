@@ -371,12 +371,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
     setModalOpen(false);
   }
 
-  function removeCachedCase(cached: BirthCompareCaseResult) {
-    const qs = new URLSearchParams({ env: cached.env, applyNo: cached.applyNo, userId: cached.userId }).toString();
-    void api('/birth/compare-cache?' + qs, undefined, { method: 'DELETE' })
-      .then(() => setCachedHistory(old => old.filter(c => !(c.env === cached.env && c.applyNo === cached.applyNo && c.userId === cached.userId))))
-      .catch(() => {});
-  }
+
 
   async function refreshCase(item: LoadedCase) {
     setRefreshingId(item.localId);
@@ -989,7 +984,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
             rules={[{ required: true, whitespace: true, message: '请输入办件编码' }]}
           >
             <AutoComplete
-              popupMatchSelectWidth={460}
+              popupMatchSelectWidth={380}
               onSelect={(_, option) => {
                 const hit = (option as { cachedItem?: BirthCompareCaseResult }).cachedItem;
                 if (hit) pickCachedCase(hit);
@@ -1002,41 +997,27 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
               }}
               options={cachedHistory.map(cached => {
                 const main = getMain(cached.caseData);
-                const sub = `婴儿：${displayVal(main.babyName)} · 母亲：${displayVal(main.motherName)}`;
-                const cachedTime = cached.cachedAt
-                  ? (() => {
-                      const d = new Date(cached.cachedAt);
-                      const pad = (n: number) => String(n).padStart(2, '0');
-                      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-                    })()
-                  : '';
+                const personName = (typeof main.babyName === 'string' && main.babyName.trim())
+                  || (typeof main.motherName === 'string' && main.motherName.trim())
+                  || '';
                 return {
                   key: `${cached.env}::${cached.applyNo}::${cached.userId}`,
                   value: cached.applyNo,
-                  searchText: `${cached.applyNo} ${displayVal(main.babyName)} ${displayVal(main.motherName)}`,
+                  searchText: `${cached.applyNo} ${personName}`,
                   cachedItem: cached,
                   label: (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-                      <Tag bordered={false} color={cached.env === 'production' ? 'green' : 'blue'} style={{ margin: 0 }}>
-                        {cached.env === 'production' ? '正式' : '测试'}
-                      </Tag>
-                      <span className="mono" style={{ fontWeight: 500, flexShrink: 0 }}>{cached.applyNo}</span>
-                      <span className="muted" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {sub}
-                      </span>
-                      {cachedTime && <span className="muted" style={{ flexShrink: 0, fontSize: 11 }}>{cachedTime}</span>}
-                      <Button
-                        type="text"
-                        size="small"
-                        danger
-                        icon={<DeleteOutlined aria-hidden />}
-                        aria-label="删除缓存"
-                        onMouseDown={e => e.preventDefault()}
-                        onClick={e => {
-                          e.stopPropagation();
-                          removeCachedCase(cached);
-                        }}
-                      />
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, width: '100%' }}>
+                      <Space size={6}>
+                        <Tag bordered={false} color={cached.env === 'production' ? 'green' : 'blue'} style={{ margin: 0 }}>
+                          {cached.env === 'production' ? '正式' : '测试'}
+                        </Tag>
+                        <span className="mono" style={{ fontWeight: 500 }}>{cached.applyNo}</span>
+                      </Space>
+                      {personName && (
+                        <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {personName}
+                        </span>
+                      )}
                     </div>
                   ),
                 };

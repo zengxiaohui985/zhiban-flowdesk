@@ -62,8 +62,8 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     const res = await service.caseQuery(body.applyNo, c.req.raw.signal);
     if (res.records.status === 'ready' && res.records.data.length > 0) {
       const main = res.records.data.find(r => r.applyNo === body.applyNo) || res.records.data[0];
-      const parts = [main.itemName, typeof main.targetName === 'string' ? main.targetName : '', typeof (main.displayStatus || main.status) === 'string' ? String(main.displayStatus || main.status) : ''].filter(Boolean);
-      store.addQueryHistory('case', body.applyNo, body.applyNo, parts.join(' · '), { applyNo: body.applyNo });
+      const name = (typeof main.targetName === 'string' && main.targetName.trim()) || (typeof main.username === 'string' && main.username.trim()) || main.itemName || '';
+      store.addQueryHistory('case', body.applyNo, body.applyNo, name, { applyNo: body.applyNo });
     }
     return c.json(ok(res));
   });
@@ -73,15 +73,14 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     const body = await input(c.req, bookQueryInput);
     const res = await service.book(body, c.req.raw.signal);
     const firstName = res.apply.find(r => typeof r.targetName === 'string' && r.targetName)?.targetName;
-    const subtitle = [typeof firstName === 'string' ? firstName : '', `共 ${res.totalCount} 条办件`].filter(Boolean).join(' · ');
+    const subtitle = typeof firstName === 'string' ? firstName.trim() : '';
     store.addQueryHistory('book', body.targetNo, body.targetNo, subtitle, { targetNo: body.targetNo, pageSize: body.pageSize });
     return c.json(ok(res));
   });
   app.post('/api/certificates/query', async c => {
     const body = await input(c.req, certQueryInput);
     const res = await service.certificates(body, c.req.raw.signal);
-    const catName = body.catMainCode ? (store.list().find(item => item.code === body.catMainCode)?.name || body.catMainCode) : '全部证照';
-    const subtitle = `${body.holderKind === 'organization' ? '企业' : '个人'} · ${catName} · ${res.certificates.length} 份`;
+    const subtitle = body.catMainCode ? (store.list().find(item => item.code === body.catMainCode)?.name || body.catMainCode) : '全部证照';
     store.addQueryHistory('cert', `${body.holderKind}::${body.holderCode}::${body.catMainCode || ''}`, body.holderCode, subtitle, {
       holderKind: body.holderKind,
       holderCode: body.holderCode,

@@ -68,9 +68,6 @@ export function CertificatePage({ bootstrap, onConnectionsChange }: { bootstrap:
             form.setFieldsValue(next);
             void search(next);
           }}
-          onRemove={id => {
-            void api('/query-history/cert/' + id, undefined, { method: 'DELETE' }).then(() => setHistory(old => old.filter(h => h.id !== id))).catch(() => {});
-          }}
         />
       </Form.Item>
       <Form.Item name="catMainCode" label="证照类型" className="category-field"><Select placeholder="全部证照" allowClear options={bootstrap.codes.filter(type => type.code).map(type => ({ value: type.code!, label: type.name }))} /></Form.Item>
