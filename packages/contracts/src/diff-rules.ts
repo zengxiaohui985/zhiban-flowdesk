@@ -19,6 +19,7 @@ const DATETIME_RE = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(:\d{2}(\.\d{1
 const EPOCH_MS_RE = /^1[5-9]\d{11}$/;
 const PURE_DIGITS_RE = /^\d+$/;
 const DECIMAL_RE = /^\d+\.\d+$/;
+const PURE_CODE_RE = /^[0-9A-Za-z_-]{1,12}$/;
 const ALNUM_CODE_RE = /^[0-9A-Za-z_-]{4,40}$/;
 const PURE_CN_TEXT_RE = /^[\u4e00-\u9fa5·（）()、\-—，。；： ]+$/;
 
@@ -99,8 +100,8 @@ export function extractValueShape(raw: string): ValueShape {
   if (ALNUM_CODE_RE.test(s)) return `alnum:${s.length}`;
   if (HAS_CN_RE.test(s)) {
     if (s.length >= 4) {
-      if (DETAIL_ADDR_RE.test(s)) return 'addr:detail';
       if (REGION_ADDR_RE.test(s) && !/\d/.test(s)) return 'addr:region';
+      if (DETAIL_ADDR_RE.test(s)) return 'addr:detail';
     }
     if (PURE_CN_TEXT_RE.test(s)) {
       const pureLen = s.replace(/\s+/g, '').length;
@@ -198,8 +199,8 @@ export function prefilterDiffField(
 
   // 6. 短文本编码 vs 中文口径冲突 -> 异常
   if (left.length <= 24 && right.length <= 24) {
-    const lPureCode = leftShape.startsWith('digits:') || leftShape.startsWith('alnum:');
-    const rPureCode = rightShape.startsWith('digits:') || rightShape.startsWith('alnum:');
+    const lPureCode = PURE_CODE_RE.test(left) && !HAS_CN_RE.test(left);
+    const rPureCode = PURE_CODE_RE.test(right) && !HAS_CN_RE.test(right);
     const lHasCn = HAS_CN_RE.test(left);
     const rHasCn = HAS_CN_RE.test(right);
     if ((lPureCode && rHasCn) || (rPureCode && lHasCn)) {
@@ -225,7 +226,7 @@ export function prefilterDiffField(
           if (!res || res.level !== 'normal') abnormalCount++;
         }
         if (abnormalCount > 0) {
-          return { level: 'abnormal', reason: `JSON 内含 ${abnormalCount} 处异常字段，请点开查看` };
+          return { level: 'abnormal', reason: `JSON 内含 ${abnormalCount} 处不一致字段，请点开查看` };
         }
         return { level: 'normal', reason: '' };
       }
