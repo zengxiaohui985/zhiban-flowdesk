@@ -416,7 +416,6 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
       <div className="page-title">
         <div>
           <h1>连接配置</h1>
-          <p>中台地址全局只配一次；业务模块集中管理接口三要素，行内一键切换测试 / 正式环境</p>
         </div>
       </div>
 
@@ -434,8 +433,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
         <Section
           title={
             <Space>
-              <span>万达中台地址</span>
-              <span className="muted">全局公用，只需配置一次（/clientgateway/）</span>
+              <span>统一网关地址</span>
             </Space>
           }
           extra={
@@ -473,7 +471,6 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
           title={
             <Space>
               <span>出生一件事 · 接口三要素</span>
-              <span className="muted">按功能按钮集中管理，行内直接切换测试 / 正式环境</span>
             </Space>
           }
         >
@@ -484,16 +481,13 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
             dataSource={[...birthFeatureDefinitions]}
             columns={[
               {
-                title: '功能按钮',
-                width: 240,
+                title: '功能模块',
+                width: 170,
                 render: (_, def) => (
-                  <div>
-                    <Space size={6}>
-                      <span style={{ fontWeight: 500 }}>{def.name}</span>
-                      {!def.implemented && <Tag>待接入</Tag>}
-                    </Space>
-                    <div className="muted" style={{ marginTop: 3 }}>{def.description}</div>
-                  </div>
+                  <Space size={6}>
+                    <span style={{ fontWeight: 500 }}>{def.name}</span>
+                    {!def.implemented && <Tag>待接入</Tag>}
+                  </Space>
                 ),
               },
               {
@@ -529,7 +523,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                         {ready
                           ? `使用「${env === 'production' ? '正式' : '测试'}」三要素${fEnv.extraParams.length ? ` + ${fEnv.extraParams.length} 项附加参数` : ''}`
                           : !gwUrl
-                            ? '请先在上方配置该环境的万达中台域名'
+                            ? '请先在上方配置该环境网关地址'
                             : `「${env === 'production' ? '正式' : '测试'}」三要素待补全`}
                       </div>
                     </div>
@@ -574,7 +568,6 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
               title={
                 <Space>
                   <span>{sys.name}</span>
-                  <span className="muted">{sys.description}</span>
                 </Space>
               }
               extra={
@@ -678,9 +671,6 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
           </Space>
         }
       >
-        <p className="configuration-note">
-          固定路径 <span className="mono">/clientgateway/</span> 已内置，所有走万达中台的功能模块自动复用这里的测试 / 正式域名。
-        </p>
         <Form form={gwForm} layout="vertical">
           {(['test', 'production'] as const).map(env => {
             const isProd = env === 'production';
@@ -705,8 +695,8 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                 >
                   <Input.TextArea autoComplete="off" rows={3} spellCheck={false} placeholder='{"Cookie": "..."}' />
                 </Form.Item>
-                <Form.Item name={[env, 'signTime']} label="固定签名时间参数（可选）" extra="留空默认使用当前秒级时间戳（与中台 ZtParamUtil 一致）">
-                  <Input autoComplete="off" placeholder="留空自动取当前秒级时间戳" />
+                <Form.Item name={[env, 'signTime']} label="固定签名时间（可选）">
+                  <Input autoComplete="off" placeholder="留空自动生成" />
                 </Form.Item>
               </div>
             );
@@ -728,9 +718,6 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
           </Space>
         }
       >
-        <p className="configuration-note">
-          分别维护测试与正式环境的接口三要素；域名自动取自上方「万达中台地址」，请求头 <span className="mono">appid / apiname / signature</span> 由后台动态生成。
-        </p>
         <Form form={featureForm} layout="vertical">
           <Tabs
             activeKey={featureTab}
@@ -750,19 +737,19 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                       <span className="muted">将自动请求</span>
                       <span className="mono">{gwUrl ? `${gwUrl}/clientgateway/` : '（尚未配置该环境中台域名）'}</span>
                     </div>
-                    <Form.Item name={[env, 'credentials', 'appid']} label="appid（中台应用 ID）">
+                    <Form.Item name={[env, 'credentials', 'appid']} label="appid">
                       <Input.Password
                         autoComplete="new-password"
                         placeholder={savedCreds.appid ? '已保存在本机；留空不修改' : '请填写 appid'}
                       />
                     </Form.Item>
-                    <Form.Item name={[env, 'credentials', 'apiid']} label="apiid（中台接口 ID，发送时映射为请求头 apiname）">
+                    <Form.Item name={[env, 'credentials', 'apiid']} label="apiid">
                       <Input.Password
                         autoComplete="new-password"
                         placeholder={savedCreds.apiid ? '已保存在本机；留空不修改' : '请填写 apiid'}
                       />
                     </Form.Item>
-                    <Form.Item name={[env, 'credentials', 'gatewayKey']} label="appkey（32 字节 AES 加密密钥，后台自动计算 signature）">
+                    <Form.Item name={[env, 'credentials', 'gatewayKey']} label="appkey">
                       <Input.Password
                         autoComplete="new-password"
                         placeholder={savedCreds.gatewayKey ? '已保存在本机；留空不修改' : '请填写加密密钥'}
@@ -861,8 +848,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
 
           <Form.Item
             name="baseUrl"
-            label="服务地址（域名或 IP）"
-            extra="各业务接口及鉴权路径已内置在代码中，只需填写域名或 IP:端口"
+            label="服务地址"
           >
             <Input autoComplete="off" placeholder="https://服务域名:端口" />
           </Form.Item>
@@ -892,7 +878,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
             items={[
               {
                 key: 'advanced',
-                label: '高级选项（可选，一般无需修改）',
+                label: '高级选项',
                 forceRender: true,
                 children: (
                   <>
@@ -916,7 +902,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                             ]}
                           />
                         </Form.Item>
-                        <p className="configuration-note">固定用途字段（默认空字符串，若该环境要求固定值可在此填写）：</p>
+                        <p className="configuration-note">固定用途字段（可选）：</p>
                         <div className="configuration-grid">
                           {purposeFields.map(([key, label]) => (
                             <Form.Item key={key} name={['purpose', key]} label={label}>

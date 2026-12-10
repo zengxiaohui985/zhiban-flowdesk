@@ -107,7 +107,6 @@ export function ModelsPage() {
       <div className="page-title">
         <div>
           <h1>模型配置</h1>
-          <p>配置 OpenAI 兼容协议的大模型（支持 DeepSeek、通义千问、智谱、Ollama、OpenAI 等），供 AI 语义比对等能力调用</p>
         </div>
         <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openNew}>
           新增模型
@@ -193,8 +192,7 @@ export function ModelsPage() {
           </Form.Item>
           <Form.Item
             name="baseUrl"
-            label="Base URL（OpenAI 兼容地址）"
-            extra="自动拼接 /chat/completions（若已包含则原样使用）"
+            label="Base URL"
             rules={[{ required: true, whitespace: true, message: '请填写 Base URL' }]}
           >
             <Input placeholder="例如：https://api.deepseek.com/v1" autoComplete="off" />
@@ -204,8 +202,7 @@ export function ModelsPage() {
           </Form.Item>
           <Form.Item
             name="apiKey"
-            label="API Key（本机私密保存，不回显）"
-            extra="本地 Ollama 等免鉴权服务可留空"
+            label="API Key"
           >
             <Input.Password
               autoComplete="new-password"
@@ -217,7 +214,7 @@ export function ModelsPage() {
               <Switch />
             </Form.Item>
           )}
-          <Form.Item name="temperature" label="温度（Temperature）" extra="语义比对建议使用 0.0 ~ 0.2 保持结果稳定">
+          <Form.Item name="temperature" label="温度（Temperature）" >
             <InputNumber min={0} max={2} step={0.1} style={{ width: 140 }} />
           </Form.Item>
           {formError && <ErrorState message={formError} />}
@@ -343,7 +340,6 @@ export function SkillsPage() {
       <div className="page-title">
         <div>
           <h1>规则管理（Skills）</h1>
-          <p>按业务场景管理 AI 规则（skills/*/SKILL.md）；绑定场景并启用后，对应业务功能自动加载，无需修改业务页面</p>
         </div>
         <Button
           type="primary"
@@ -439,7 +435,7 @@ export function SkillsPage() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Popconfirm
                 title={`删除规则“${editing.name}”？`}
-                description="将同步删除对应的 skills/ 目录下的 SKILL.md 文件"
+                description="删除后不可恢复"
                 okText="删除"
                 cancelText="取消"
                 onConfirm={() => void handleDelete(editing.id)}
@@ -500,7 +496,7 @@ export function SkillsPage() {
           <div className="configuration-grid">
             <Form.Item
               name="id"
-              label="规则标识（目录名）"
+              label="规则标识"
               rules={[
                 { required: true, message: '请填写规则标识' },
                 { pattern: /^[a-z0-9-]+$/, message: '仅支持小写字母、数字和连字符' },

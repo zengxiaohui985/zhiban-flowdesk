@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv } from '@zhiban/contracts';
+import type { BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput } from '@zhiban/contracts';
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -20,6 +20,7 @@ export function createStore(path: string) {
   }
   const list = () => db.prepare('SELECT id,name,code FROM cert_codes ORDER BY rowid').all() as CertCode[];
   const listAccounts = () => db.prepare('SELECT id,name,user_id AS userId,user_type AS userType FROM login_accounts ORDER BY rowid').all() as LoginAccount[];
+  const listLoginUrls = () => db.prepare('SELECT id,name,env,url FROM login_urls ORDER BY rowid').all() as LoginUrl[];
   return {
     list,
     save(input: CodeInput, id: string = randomUUID()) {
@@ -43,6 +44,18 @@ export function createStore(path: string) {
     },
     removeAccount(id: string) {
       if (!db.prepare('DELETE FROM login_accounts WHERE id=?').run(id).changes) throw new AppError('NOT_FOUND', '该账号已被删除', 404);
+    },
+    listLoginUrls,
+    saveLoginUrl(input: LoginUrlInput, id: string = randomUUID()): LoginUrl {
+      db.prepare('INSERT INTO login_urls (id,name,env,url) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,env=excluded.env,url=excluded.url').run(id, input.name, input.env, input.url);
+      return { id, ...input };
+    },
+    updateLoginUrl(id: string, input: LoginUrlInput): LoginUrl {
+      if (!listLoginUrls().some(row => row.id === id)) throw new AppError('NOT_FOUND', '该地址已被删除', 404);
+      return this.saveLoginUrl(input, id);
+    },
+    removeLoginUrl(id: string) {
+      if (!db.prepare('DELETE FROM login_urls WHERE id=?').run(id).changes) throw new AppError('NOT_FOUND', '该地址已被删除', 404);
     },
     listCryptoKeys(): CryptoKeyItem[] {
       return db.prepare('SELECT id,name,algorithm,mode,encoding,key_value AS keyValue,iv FROM crypto_keys ORDER BY rowid DESC').all() as CryptoKeyItem[];

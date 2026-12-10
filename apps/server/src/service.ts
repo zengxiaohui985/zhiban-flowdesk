@@ -335,8 +335,9 @@ export function createService(mode: 'sample' | 'live', config?: RuntimeConnectio
       if (!token || token.startsWith('<')) {
         throw new AppError('RESPONSE_FORMAT', '授权接口未返回有效的 access_token', 502);
       }
-      const loginUrl = `${targetOrigin}/${input.userType}/shspace/loginsso/in?access_token=${encodeURIComponent(token)}`;
-      return { env: input.env, targetOrigin, userId: input.userId, userType: input.userType, token, loginUrl };
+      const callbackUrl = input.targetUrl?.trim() || undefined;
+      const loginUrl = `${targetOrigin}/${input.userType}/shspace/loginsso/in?access_token=${encodeURIComponent(token)}${callbackUrl ? `&callback=${encodeURIComponent(callbackUrl)}` : ''}`;
+      return { env: input.env, targetOrigin, userId: input.userId, userType: input.userType, token, loginUrl, ...(callbackUrl ? { callbackUrl } : {}) };
     },
     async birthCompareCase(input: BirthCompareFetchInput, signal?: AbortSignal): Promise<BirthCompareCaseResult> {
       const targetOrigin = input.env === 'production' ? 'https://zwdt.sh.gov.cn' : 'https://zwdtyjschange.sh.gov.cn';

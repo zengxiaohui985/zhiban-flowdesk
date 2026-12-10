@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginTokenInput, birthCompareFetchInput, birthMockCompleteInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, codeInput } from '@zhiban/contracts';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareFetchInput, birthMockCompleteInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, codeInput } from '@zhiban/contracts';
 import { encryptText, decryptText, smartDecryptText, DEFAULT_SM4_IV } from './crypto-engine.ts';
 import { listSkills, resolveSceneSkills, createSkill, saveSkill, removeSkill, testAiModel, analyzeFullCaseDiff } from './ai.ts';
 import { AppError, publicError } from './errors.ts';
@@ -47,7 +47,7 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     if (!value.success) throw new AppError('INVALID_INPUT', value.error.issues[0]?.message || '请检查输入条件');
     return value.data;
   }
-  app.get('/api/bootstrap', c => c.json(ok({ mode, codes: store.list(), loginAccounts: store.listAccounts(), connections: connections?.summary(), defaults: mode === 'sample' ? sampleDefaults : { applyNo: '', targetNo: '', holderCode: '', catMainCode: '310105105000100' }, ...(mode === 'sample' ? { sample: sampleMetadata } : {}) })));
+  app.get('/api/bootstrap', c => c.json(ok({ mode, codes: store.list(), loginAccounts: store.listAccounts(), loginUrls: store.listLoginUrls(), connections: connections?.summary(), defaults: mode === 'sample' ? sampleDefaults : { applyNo: '', targetNo: '', holderCode: '', catMainCode: '310105105000100' }, ...(mode === 'sample' ? { sample: sampleMetadata } : {}) })));
   const configs = () => { if (!connections) throw new AppError('CONNECTION_CONFIG', '连接配置尚未启动', 503); return connections; };
   app.get('/api/connections', c => c.json(ok(configs().summary())));
   app.post('/api/connections/profiles', async c => c.json(ok(configs().save(await input(c.req, profileInputSchema)))));
@@ -85,6 +85,10 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.post('/api/login-accounts', async c => c.json(ok(store.saveAccount(await input(c.req, loginAccountInput))), 201));
   app.put('/api/login-accounts/:id', async c => c.json(ok(store.updateAccount(c.req.param('id'), await input(c.req, loginAccountInput)))));
   app.delete('/api/login-accounts/:id', c => { store.removeAccount(c.req.param('id')); return c.json(ok(null)); });
+  app.get('/api/login-urls', c => c.json(ok(store.listLoginUrls())));
+  app.post('/api/login-urls', async c => c.json(ok(store.saveLoginUrl(await input(c.req, loginUrlInput))), 201));
+  app.put('/api/login-urls/:id', async c => c.json(ok(store.updateLoginUrl(c.req.param('id'), await input(c.req, loginUrlInput)))));
+  app.delete('/api/login-urls/:id', c => { store.removeLoginUrl(c.req.param('id')); return c.json(ok(null)); });
   app.post('/api/crypto/encrypt', async c => {
     const body = await input(c.req, cryptoActionInput);
     const res = encryptText(body);

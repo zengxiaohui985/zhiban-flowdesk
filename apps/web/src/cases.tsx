@@ -51,7 +51,7 @@ export function CasePage({ bootstrap, applyNo, back, onConnectionsChange }: { bo
   }, [materialApplyNo, result?.applyNo]);
   const known = ['applyNo', 'itemName', 'targetName', 'targetLicenseNo', 'username', 'licenseNo', 'displayStatus', 'status', 'opDepartName', 'sbTime', 'opTime', 'info'];
   return <>
-    <div className="page-title"><div><h1>办件查询</h1><p>查询办件信息与相关材料</p></div>{back && <Button icon={<ArrowLeftOutlined aria-hidden />} onClick={back}>返回办件本</Button>}</div>
+    <div className="page-title"><div><h1>办件查询</h1></div>{back && <Button icon={<ArrowLeftOutlined aria-hidden />} onClick={back}>返回办件本</Button>}</div>
     <ConnectionToolbar system="cases" settings={bootstrap.connections} change={onConnectionsChange} />
     <div className="query-card"><Form form={form} layout="vertical" onFinish={search} onValuesChange={clear} initialValues={{ applyNo: applyNo || bootstrap.defaults.applyNo }}><Form.Item label="办件编码" name="applyNo" rules={[{ required: true, whitespace: true, message: '请输入办件编码' }]}><Input placeholder="请输入办件编码" autoComplete="off" allowClear /></Form.Item><Form.Item><Button type="primary" htmlType="submit" icon={<SearchOutlined aria-hidden />} loading={busy}>查询</Button>{busy && <Button type="text" onClick={() => { pending.current?.abort(); setBusy(false); }}>取消</Button>}</Form.Item></Form></div>
     {error && <ErrorState message={error} retry={() => form.submit()} />}
@@ -91,7 +91,7 @@ export function BookPage({ bootstrap, onConnectionsChange }: { bootstrap: Bootst
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   if (detail) return <CasePage bootstrap={bootstrap} applyNo={detail} back={() => setDetail(null)} onConnectionsChange={onConnectionsChange} />;
-  return <><div className="page-title"><div><h1>办件本</h1><p>按办理对象查询相关办件</p></div></div>
+  return <><div className="page-title"><div><h1>办件本</h1></div></div>
     <ConnectionToolbar system="cases" settings={bootstrap.connections} change={onConnectionsChange} />
     <div className="query-card"><Form form={form} layout="vertical" initialValues={{ targetNo: bootstrap.defaults.targetNo }} onFinish={values => search({ ...values, pageNo: 1, pageSize: bootstrap.sample?.pageSize || 10 })} onValuesChange={() => { pending.current?.abort(); setBusy(false); setResult(null); setLastInput(null); setError(''); }}><Form.Item name="targetNo" label="身份证号 / 统一社会信用代码" rules={[{ required: true, whitespace: true, message: '请输入身份证号或统一社会信用代码' }]}><Input placeholder="请输入身份证号或统一社会信用代码" allowClear autoComplete="off" /></Form.Item><Form.Item><Button type="primary" htmlType="submit" icon={<SearchOutlined aria-hidden />} loading={busy}>查询</Button></Form.Item></Form></div>
     {error && <ErrorState message={error} retry={() => form.submit()} />}

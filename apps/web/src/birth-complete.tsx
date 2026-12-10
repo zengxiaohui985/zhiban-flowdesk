@@ -176,10 +176,9 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
       <div className="page-title">
         <div>
           <h1>模拟办结</h1>
-          <p>仅限测试环境（zwdtyjschange.sh.gov.cn），拉取办件已办理事项后一键或逐项触发测试办结</p>
         </div>
         <Space>
-          <Tag color="blue">仅测试环境</Tag>
+          <Tag color="blue" bordered={false}>仅测试环境</Tag>
           {loaded && (
             <Button icon={<SwapOutlined aria-hidden />} onClick={openModal}>
               切换办件
@@ -190,24 +189,20 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
 
       {!loaded ? (
         <Section title="选择测试办件">
-          <div className="compare-cards-row">
+          <div className="complete-empty-wrap">
             <button type="button" className="compare-add-card" onClick={openModal}>
               <PlusOutlined className="compare-add-icon" />
               <span>选择办件</span>
-              <small>输入测试环境办件编码与 userId</small>
+              <small>输入测试办件编码与用户 ID</small>
             </button>
           </div>
         </Section>
       ) : (
         <Section
           title={
-            <Space wrap size={12}>
-              <span>办件编码：<strong className="mono">{loaded.applyNo}</strong></span>
-              <Tag color="blue">测试环境</Tag>
-              {loaded.fromCache && <Tag>缓存</Tag>}
-              {mainInfo.babyName ? <span className="muted">婴儿：{displayVal(mainInfo.babyName)}</span> : null}
-              {mainInfo.motherName ? <span className="muted">母亲：{displayVal(mainInfo.motherName)}</span> : null}
-              <span className="muted">共 {itemRows.length} 个事项</span>
+            <Space size={8}>
+              <span>办件事项列表</span>
+              <span className="section-count">共 {itemRows.length} 项</span>
             </Space>
           }
           extra={
@@ -242,9 +237,20 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
             </Space>
           }
         >
+          <div className="complete-summary-bar">
+            <div className="complete-summary-meta">
+              <span>办件编码：<strong className="mono">{loaded.applyNo}</strong></span>
+              <Tag color="blue" bordered={false}>测试环境</Tag>
+              {loaded.fromCache && <Tag bordered={false}>缓存</Tag>}
+              {mainInfo.babyName ? <span className="muted">婴儿：{displayVal(mainInfo.babyName)}</span> : null}
+              {mainInfo.motherName ? <span className="muted">母亲：{displayVal(mainInfo.motherName)}</span> : null}
+            </div>
+            <span className="muted">
+              {pendingCount > 0 ? `待办结 ${pendingCount} 项` : '全部事项已办结'}
+            </span>
+          </div>
           <Table
             size="middle"
-            bordered
             pagination={false}
             rowKey="key"
             dataSource={itemRows}
@@ -285,7 +291,7 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
                 dataIndex: 'status',
                 width: 120,
                 render: v => (
-                  <Tag color={v === '办结' ? 'green' : v === '—' ? 'default' : 'blue'}>
+                  <Tag bordered={false} color={v === '办结' ? 'green' : v === '—' ? 'default' : 'blue'}>
                     {v}
                   </Tag>
                 ),
@@ -296,7 +302,8 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
                 align: 'center',
                 render: (_, row) => (
                   <Button
-                    type={row.status === '办结' ? 'default' : 'primary'}
+                    type={row.status === '办结' ? 'text' : 'primary'}
+                    ghost={row.status !== '办结'}
                     size="small"
                     loading={completingKey === row.key}
                     disabled={!row.subApplyNo || (completingAll && completingKey !== row.key)}
@@ -328,14 +335,14 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
       >
         <Form form={form} layout="vertical" className="code-form">
           <Form.Item label="执行环境">
-            <Tag color="blue">测试环境（zwdtyjschange.sh.gov.cn）· 固定</Tag>
+            <Tag color="blue">测试环境</Tag>
           </Form.Item>
           <Form.Item
             name="applyNo"
             label="办件编码"
             rules={[{ required: true, whitespace: true, message: '请填写办件编码' }]}
           >
-            <Input placeholder="例如：L000111260004T0" allowClear autoComplete="off" />
+            <Input placeholder="请输入办件编码" allowClear autoComplete="off" />
           </Form.Item>
           {accounts.length > 0 && (
             <Form.Item label="快捷选择常用账号">
@@ -365,11 +372,11 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
           )}
           <Form.Item
             name="userId"
-            label="用户 ID（userId）"
+            label="用户 ID"
             rules={[{ required: true, whitespace: true, message: '请填写 userId' }]}
           >
             <Input
-              placeholder="输入用于测试环境登录的 userId"
+              placeholder="请输入用户 ID"
               allowClear
               autoComplete="off"
               onChange={() => setAccountPick('__custom__')}

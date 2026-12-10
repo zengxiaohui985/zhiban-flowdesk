@@ -25,10 +25,26 @@ export const loginAccountInput = z.object({
   userId: z.string().trim().min(1, '请填写 userId').max(120),
   userType: loginUserType,
 });
+export const loginUrlInput = z.object({
+  name: z.string().trim().min(1, '请填写地址名称').max(80),
+  env: loginEnv,
+  url: z
+    .string()
+    .trim()
+    .min(1, '请填写目标地址')
+    .max(2000)
+    .refine(v => /^https?:\/\//i.test(v), '地址需以 http:// 或 https:// 开头'),
+});
 export const loginTokenInput = z.object({
   userId: z.string().trim().min(1, '请填写 userId').max(120),
   userType: loginUserType,
   env: loginEnv,
+  targetUrl: z
+    .string()
+    .trim()
+    .max(2000)
+    .refine(v => !v || /^https?:\/\//i.test(v), '跳转地址需以 http:// 或 https:// 开头')
+    .optional(),
 });
 export const birthCompareFetchInput = z.object({
   applyNo: z.string().trim().min(1, '请填写办件编码').max(120),
@@ -137,11 +153,13 @@ export type DeliveryInput = z.infer<typeof deliveryQueryInput>;
 export type LoginUserType = z.infer<typeof loginUserType>;
 export type LoginEnv = z.infer<typeof loginEnv>;
 export type LoginAccountInput = z.infer<typeof loginAccountInput>;
+export type LoginUrlInput = z.infer<typeof loginUrlInput>;
 export type LoginTokenInput = z.infer<typeof loginTokenInput>;
 export type BirthCompareFetchInput = z.infer<typeof birthCompareFetchInput>;
 export type BirthMockCompleteInput = z.infer<typeof birthMockCompleteInput>;
 export type LoginAccount = { id: string; name: string; userId: string; userType: LoginUserType };
-export type LoginTokenResult = { env: LoginEnv; targetOrigin: string; userId: string; userType: LoginUserType; token: string; loginUrl: string };
+export type LoginUrl = { id: string; name: string; env: LoginEnv; url: string };
+export type LoginTokenResult = { env: LoginEnv; targetOrigin: string; userId: string; userType: LoginUserType; token: string; loginUrl: string; callbackUrl?: string };
 export type BirthCompareCaseResult = {
   env: LoginEnv;
   targetOrigin: string;
@@ -213,7 +231,7 @@ export type MarriageResult = {
   data: DataRecord | null;
 };
 export type DeliveryResult = { zjhm: string; xm?: string; records: DataRecord[] };
-export type Bootstrap = { mode: 'sample' | 'live'; codes: CertCode[]; loginAccounts: LoginAccount[]; connections?: ConnectionSettings; defaults: { applyNo: string; targetNo: string; holderCode: string; catMainCode: string }; sample?: { detailApplyNos: string[]; pageSize: number } };
+export type Bootstrap = { mode: 'sample' | 'live'; codes: CertCode[]; loginAccounts: LoginAccount[]; loginUrls: LoginUrl[]; connections?: ConnectionSettings; defaults: { applyNo: string; targetNo: string; holderCode: string; catMainCode: string }; sample?: { detailApplyNos: string[]; pageSize: number } };
 export type ApiResponse<T> = { ok: true; data: T } | { ok: false; error: { code: string; message: string } };
 export const systemDefinitions = [
   { id: 'cases', name: '办件库', description: '办件查询、办件本、材料下载' },

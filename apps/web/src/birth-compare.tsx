@@ -617,7 +617,6 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
       <div className="page-title">
         <div>
           <h1>办件比对</h1>
-          <p>按办件编码与登录账号自动拉取办件数据，先程序预筛确定性差异，再将不确定字段交由 AI 语义判定</p>
         </div>
         {viewStage !== 'idle' && (
           <Button
@@ -943,8 +942,8 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
           <Form.Item name="env" label="环境" rules={[{ required: true }]}>
             <Segmented
               options={[
-                { label: '测试环境（zwdtyjschange.sh.gov.cn）', value: 'test' },
-                { label: '正式环境（zwdt.sh.gov.cn）', value: 'production' },
+                { label: '测试环境', value: 'test' },
+                { label: '正式环境', value: 'production' },
               ]}
             />
           </Form.Item>
@@ -953,7 +952,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
             label="办件编码"
             rules={[{ required: true, whitespace: true, message: '请输入办件编码' }]}
           >
-            <Input placeholder="例如：L000111260004T0" allowClear autoComplete="off" />
+            <Input placeholder="请输入办件编码" allowClear autoComplete="off" />
           </Form.Item>
           {accounts.length > 0 && (
             <Form.Item label="快捷选择常用账号">
@@ -983,11 +982,11 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
           )}
           <Form.Item
             name="userId"
-            label="userId（用于自动登录获取办件详细）"
+            label="用户 ID"
             rules={[{ required: true, whitespace: true, message: '请输入 userId' }]}
           >
             <Input
-              placeholder="请输入 zwdtsw_user_id"
+              placeholder="请输入用户 ID"
               allowClear
               autoComplete="off"
               onChange={() => setAccountPick('__custom__')}

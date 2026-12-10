@@ -14,6 +14,7 @@ import {
   HeartOutlined,
   IdcardOutlined,
   KeyOutlined,
+  LinkOutlined,
   LockOutlined,
   ReadOutlined,
   RobotOutlined,
@@ -33,7 +34,7 @@ import { HukouPage } from './hukou.tsx';
 import { PersonBasicPage, MarriagePage, DeliveryPage } from './birth.tsx';
 import { BirthComparePage } from './birth-compare.tsx';
 import { BirthCompletePage } from './birth-complete.tsx';
-import { LoginHelperPage, LoginAccountsPage } from './login-helper.tsx';
+import { LoginHelperPage, LoginAccountsPage, LoginUrlsPage } from './login-helper.tsx';
 import { CryptoPage } from './crypto.tsx';
 import { ModelsPage, SkillsPage } from './models.tsx';
 import { ErrorState } from './components.tsx';
@@ -78,6 +79,7 @@ const navigation = [
     children: [
       { key: 'login-helper', icon: <KeyOutlined />, label: '快捷登录' },
       { key: 'login-accounts', icon: <UserOutlined />, label: '账号管理' },
+      { key: 'login-urls', icon: <LinkOutlined />, label: '地址管理' },
     ],
   },
   {
@@ -111,6 +113,7 @@ const parentModuleOf: Record<string, string> = {
   'birth-complete': 'mod-birth',
   'login-helper': 'mod-login',
   'login-accounts': 'mod-login',
+  'login-urls': 'mod-login',
   crypto: 'mod-tools',
   connections: 'mod-settings',
   models: 'mod-settings',
@@ -131,6 +134,7 @@ const titles: Record<string, [string, string]> = {
   'birth-complete': ['出生一件事', '模拟办结'],
   'login-helper': ['登录助手', '快捷登录'],
   'login-accounts': ['登录助手', '账号管理'],
+  'login-urls': ['登录助手', '地址管理'],
   crypto: ['常用工具', '加解密'],
   connections: ['工作台配置', '连接配置'],
   models: ['工作台配置', '模型配置'],
@@ -140,7 +144,10 @@ const activePage = () => (Object.hasOwn(titles, location.hash.slice(1)) ? locati
 
 function Workbench() {
   const [active, setActive] = useState(activePage);
-  const [openKeys, setOpenKeys] = useState<string[]>(allModuleKeys);
+  const [openKeys, setOpenKeys] = useState<string[]>(() => {
+    const parent = parentModuleOf[activePage()];
+    return parent ? [parent] : [allModuleKeys[0]];
+  });
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
   const [error, setError] = useState('');
 
@@ -173,7 +180,6 @@ function Workbench() {
           <span className="brand-mark">智</span>
           <div>
             <strong>智办工作台</strong>
-            <small>个人工作台</small>
           </div>
         </div>
         <Menu
@@ -234,9 +240,11 @@ function Workbench() {
           ) : active === 'birth-complete' ? (
             <BirthCompletePage accounts={bootstrap.loginAccounts} />
           ) : active === 'login-helper' ? (
-            <LoginHelperPage accounts={bootstrap.loginAccounts} />
+            <LoginHelperPage accounts={bootstrap.loginAccounts} urls={bootstrap.loginUrls} />
           ) : active === 'login-accounts' ? (
             <LoginAccountsPage accounts={bootstrap.loginAccounts} update={loginAccounts => setBootstrap({ ...bootstrap, loginAccounts })} />
+          ) : active === 'login-urls' ? (
+            <LoginUrlsPage urls={bootstrap.loginUrls} update={loginUrls => setBootstrap({ ...bootstrap, loginUrls })} />
           ) : active === 'crypto' ? (
             <CryptoPage />
           ) : (
@@ -255,17 +263,19 @@ createRoot(document.getElementById('root')!).render(
     theme={{
       token: {
         colorPrimary: '#255fd0',
-        borderRadius: 7,
+        borderRadius: 8,
         controlHeight: 38,
         fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif',
-        colorText: '#25334a',
-        colorTextSecondary: '#65758a',
+        colorText: '#1e293b',
+        colorTextSecondary: '#5c6b7f',
+        colorBorderSecondary: '#eaedf3',
         fontSize: 14,
       },
       components: {
-        Menu: { itemHeight: 40, itemSelectedBg: '#edf3ff', itemMarginInline: 10 },
-        Card: { headerFontSizeSM: 15 },
-        Table: { headerBg: '#f6f8fb', headerColor: '#617086', headerSplitColor: 'transparent' },
+        Menu: { itemHeight: 38, itemBorderRadius: 8, itemSelectedBg: '#eef4ff', itemMarginInline: 10 },
+        Card: { headerFontSizeSM: 15, borderRadiusLG: 10 },
+        Table: { headerBg: '#f8fafc', headerColor: '#5c6b7f', headerSplitColor: 'transparent', rowHoverBg: '#f8fafd', borderColor: '#edf1f7' },
+        Tag: { defaultBg: '#f3f6fa', defaultColor: '#475569' },
       },
     }}
   >

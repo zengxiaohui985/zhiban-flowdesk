@@ -78,7 +78,6 @@ export function PersonBasicPage({ bootstrap, onConnectionsChange }: { bootstrap:
       <div className="page-title">
         <div>
           <h1>人员基本信息</h1>
-          <p>按姓名与身份证号查询上海人员基础信息</p>
         </div>
       </div>
 
@@ -174,7 +173,6 @@ export function MarriagePage({ bootstrap, onConnectionsChange }: { bootstrap: Bo
       <div className="page-title">
         <div>
           <h1>婚姻核验</h1>
-          <p>输入男女双方姓名与身份证号，自动 SM4 加密证件号并核验上海婚姻登记及结婚时间</p>
         </div>
       </div>
 
@@ -288,7 +286,6 @@ export function DeliveryPage({ bootstrap, onConnectionsChange }: { bootstrap: Bo
       <div className="page-title">
         <div>
           <h1>分娩信息</h1>
-          <p>按母亲身份证号查询全部分娩记录与新生儿信息（保留多条记录及全部新生儿）</p>
         </div>
       </div>
 
@@ -297,7 +294,7 @@ export function DeliveryPage({ bootstrap, onConnectionsChange }: { bootstrap: Bo
       <div className="query-card">
         <Form form={form} layout="vertical" onFinish={search} onValuesChange={clear}>
           <Form.Item name="xm" label="母亲姓名（选填）" style={{ flexBasis: 200 }}>
-            <Input placeholder="选填，查询以身份证号为准" allowClear autoComplete="off" />
+            <Input placeholder="选填" allowClear autoComplete="off" />
           </Form.Item>
           <Form.Item name="zjhm" label="母亲身份证号" rules={[{ required: true, whitespace: true, message: '请输入母亲身份证号' }]}>
             <Input placeholder="请输入母亲身份证号" allowClear autoComplete="off" />

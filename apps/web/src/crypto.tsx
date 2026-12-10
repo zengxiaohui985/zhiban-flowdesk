@@ -254,7 +254,6 @@ export function CryptoPage() {
       <div className="page-title">
         <div>
           <h1>加解密</h1>
-          <p>支持 SM4（ECB / CBC，Hex 与 Base64）与 AES 加解密，以及长日志智能识别密文并原位高亮还原</p>
         </div>
       </div>
 
@@ -368,7 +367,7 @@ export function CryptoPage() {
               rows={14}
               spellCheck={false}
               className="crypto-textarea"
-              placeholder="粘贴明文、密文或混排日志（例如包含多个 SM4 / AES / ###(hex)### 密文段的 JSON 或日志）..."
+              placeholder="粘贴明文、密文或日志..."
             />
           </Section>
 

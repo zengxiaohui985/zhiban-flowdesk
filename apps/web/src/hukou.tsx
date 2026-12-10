@@ -68,7 +68,6 @@ export function HukouPage({ bootstrap, onConnectionsChange }: { bootstrap: Boots
       <div className="page-title">
         <div>
           <h1>户籍核验</h1>
-          <p>按姓名与身份证号核验上海户别类型（家庭户 / 集体户 / 非上海户籍）</p>
         </div>
       </div>
 
