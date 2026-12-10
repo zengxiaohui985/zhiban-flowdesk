@@ -25,9 +25,11 @@ export const loginAccountInput = z.object({
   userId: z.string().trim().min(1, '请填写 userId').max(120),
   userType: loginUserType,
 });
+export const loginUrlScope = z.enum(['smzy', 'qykj', 'both']);
 export const loginUrlInput = z.object({
   name: z.string().trim().min(1, '请填写地址名称').max(80),
   env: loginEnv,
+  userType: loginUrlScope.default('both'),
   url: z
     .string()
     .trim()
@@ -153,12 +155,13 @@ export type DeliveryInput = z.infer<typeof deliveryQueryInput>;
 export type LoginUserType = z.infer<typeof loginUserType>;
 export type LoginEnv = z.infer<typeof loginEnv>;
 export type LoginAccountInput = z.infer<typeof loginAccountInput>;
+export type LoginUrlScope = z.infer<typeof loginUrlScope>;
 export type LoginUrlInput = z.infer<typeof loginUrlInput>;
 export type LoginTokenInput = z.infer<typeof loginTokenInput>;
 export type BirthCompareFetchInput = z.infer<typeof birthCompareFetchInput>;
 export type BirthMockCompleteInput = z.infer<typeof birthMockCompleteInput>;
 export type LoginAccount = { id: string; name: string; userId: string; userType: LoginUserType };
-export type LoginUrl = { id: string; name: string; env: LoginEnv; url: string };
+export type LoginUrl = { id: string; name: string; env: LoginEnv; userType: LoginUrlScope; url: string };
 export type LoginTokenResult = { env: LoginEnv; targetOrigin: string; userId: string; userType: LoginUserType; token: string; loginUrl: string; callbackUrl?: string };
 export type BirthCompareCaseResult = {
   env: LoginEnv;

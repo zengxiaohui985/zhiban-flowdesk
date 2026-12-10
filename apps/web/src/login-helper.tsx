@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react';
 import { CopyOutlined, KeyOutlined, LinkOutlined, LoginOutlined, PlusOutlined } from '@ant-design/icons';
 import { Alert, Button, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Table, Tag, message } from 'antd';
-import type { LoginAccount, LoginAccountInput, LoginEnv, LoginTokenResult, LoginUrl, LoginUrlInput, LoginUserType } from '@zhiban/contracts';
+import type { LoginAccount, LoginAccountInput, LoginEnv, LoginTokenResult, LoginUrl, LoginUrlInput, LoginUrlScope, LoginUserType } from '@zhiban/contracts';
 import { api, errorMessage } from './api.ts';
 import { ErrorState, Section } from './components.tsx';
 
 const userTypeLabel: Record<LoginUserType, string> = { smzy: '个人（smzy）', qykj: '法人（qykj）' };
 const userTypeColor: Record<LoginUserType, string> = { smzy: 'blue', qykj: 'purple' };
+const urlScopeLabel: Record<LoginUrlScope, string> = { smzy: '个人（/smzy）', qykj: '法人（/qykj）', both: '个人 / 法人' };
+const urlScopeColor: Record<LoginUrlScope, string> = { smzy: 'blue', qykj: 'purple', both: 'cyan' };
 
 async function copyText(text: string, tip: string) {
   try {
@@ -17,7 +19,7 @@ async function copyText(text: string, tip: string) {
   }
 }
 
-export function LoginHelperPage({ accounts, urls }: { accounts: LoginAccount[]; urls: LoginUrl[] }) {
+export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccount[]; urls?: LoginUrl[] }) {
   const [env, setEnv] = useState<LoginEnv>('test');
   const [selectedId, setSelectedId] = useState<string>(accounts[0]?.id || '__custom__');
   const [selectedUrlId, setSelectedUrlId] = useState<string>('');
@@ -30,7 +32,8 @@ export function LoginHelperPage({ accounts, urls }: { accounts: LoginAccount[]; 
 
   const selectedAccount = accounts.find(item => item.id === selectedId) || null;
   const isCustom = !selectedAccount;
-  const envUrls = urls.filter(item => item.env === env);
+  const currentUserType: LoginUserType = isCustom ? customUserType : selectedAccount.userType;
+  const envUrls = urls.filter(item => item.env === env && (item.userType === 'both' || item.userType === currentUserType));
   const selectedUrl = envUrls.find(item => item.id === selectedUrlId) || null;
 
   async function run(openTab: boolean) {
@@ -149,7 +152,7 @@ export function LoginHelperPage({ accounts, urls }: { accounts: LoginAccount[]; 
                 allowClear
                 showSearch
                 optionFilterProp="searchText"
-                placeholder={envUrls.length ? '不选则默认跳转首页' : '当前环境暂无已维护地址'}
+                placeholder={envUrls.length ? '不选则默认跳转首页' : '当前环境与身份下暂无已维护地址'}
                 value={selectedUrl ? selectedUrl.id : undefined}
                 onChange={value => { setSelectedUrlId(value || ''); setResult(null); }}
                 options={envUrls.map(item => ({
@@ -398,12 +401,13 @@ export function LoginAccountsPage({ accounts, update }: { accounts: LoginAccount
   );
 }
 
-export function LoginUrlsPage({ urls, update }: { urls: LoginUrl[]; update: (urls: LoginUrl[]) => void }) {
+export function LoginUrlsPage({ urls = [], update }: { urls?: LoginUrl[]; update: (urls: LoginUrl[]) => void }) {
   const [editing, setEditing] = useState<LoginUrl | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pageError, setPageError] = useState('');
   const [envFilter, setEnvFilter] = useState<'all' | LoginEnv>('all');
+  const [scopeFilter, setScopeFilter] = useState<'all' | LoginUrlScope>('all');
   const [keyword, setKeyword] = useState('');
   const [form] = Form.useForm<LoginUrlInput>();
 
@@ -413,8 +417,13 @@ export function LoginUrlsPage({ urls, update }: { urls: LoginUrl[]; update: (url
     form.resetFields();
     form.setFieldsValue(
       value === 'new'
-        ? { name: '', env: envFilter === 'production' ? 'production' : 'test', url: '' }
-        : { name: value.name, env: value.env, url: value.url },
+        ? {
+            name: '',
+            env: envFilter === 'production' ? 'production' : 'test',
+            userType: scopeFilter === 'all' ? 'both' : scopeFilter,
+            url: '',
+          }
+        : { name: value.name, env: value.env, userType: value.userType ?? 'both', url: value.url },
     );
   }
 
@@ -449,6 +458,7 @@ export function LoginUrlsPage({ urls, update }: { urls: LoginUrl[]; update: (url
   const trimmed = keyword.trim().toLowerCase();
   const filtered = urls.filter(item => {
     if (envFilter !== 'all' && item.env !== envFilter) return false;
+    if (scopeFilter !== 'all' && (item.userType ?? 'both') !== scopeFilter) return false;
     if (!trimmed) return true;
     return item.name.toLowerCase().includes(trimmed) || item.url.toLowerCase().includes(trimmed);
   });
@@ -485,6 +495,18 @@ export function LoginUrlsPage({ urls, update }: { urls: LoginUrl[]; update: (url
                 { label: '正式环境', value: 'production' },
               ]}
             />
+            <Select
+              size="small"
+              style={{ width: 132 }}
+              value={scopeFilter}
+              onChange={value => setScopeFilter(value)}
+              options={[
+                { label: '全部事项标识', value: 'all' },
+                { label: '个人（/smzy）', value: 'smzy' },
+                { label: '法人（/qykj）', value: 'qykj' },
+                { label: '个人 / 法人', value: 'both' },
+              ]}
+            />
             <Input.Search
               allowClear
               size="small"
@@ -508,10 +530,20 @@ export function LoginUrlsPage({ urls, update }: { urls: LoginUrl[]; update: (url
             {
               title: '环境',
               dataIndex: 'env',
-              width: 110,
+              width: 100,
               render: (value: LoginEnv) => (
                 <Tag bordered={false} color={value === 'production' ? 'green' : 'blue'}>
                   {value === 'production' ? '正式环境' : '测试环境'}
+                </Tag>
+              ),
+            },
+            {
+              title: '事项标识',
+              dataIndex: 'userType',
+              width: 130,
+              render: (value: LoginUrlScope = 'both') => (
+                <Tag bordered={false} color={urlScopeColor[value] || 'cyan'}>
+                  {urlScopeLabel[value] || '个人 / 法人'}
                 </Tag>
               ),
             },
@@ -565,6 +597,15 @@ export function LoginUrlsPage({ urls, update }: { urls: LoginUrl[]; update: (url
               options={[
                 { label: '测试环境', value: 'test' },
                 { label: '正式环境', value: 'production' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label="事项标识" name="userType" rules={[{ required: true, message: '请选择事项标识' }]}>
+            <Segmented
+              options={[
+                { label: '个人（/smzy）', value: 'smzy' },
+                { label: '法人（/qykj）', value: 'qykj' },
+                { label: '个人 / 法人', value: 'both' },
               ]}
             />
           </Form.Item>

@@ -240,11 +240,11 @@ function Workbench() {
           ) : active === 'birth-complete' ? (
             <BirthCompletePage accounts={bootstrap.loginAccounts} />
           ) : active === 'login-helper' ? (
-            <LoginHelperPage accounts={bootstrap.loginAccounts} urls={bootstrap.loginUrls} />
+            <LoginHelperPage accounts={bootstrap.loginAccounts} urls={bootstrap.loginUrls ?? []} />
           ) : active === 'login-accounts' ? (
             <LoginAccountsPage accounts={bootstrap.loginAccounts} update={loginAccounts => setBootstrap({ ...bootstrap, loginAccounts })} />
           ) : active === 'login-urls' ? (
-            <LoginUrlsPage urls={bootstrap.loginUrls} update={loginUrls => setBootstrap({ ...bootstrap, loginUrls })} />
+            <LoginUrlsPage urls={bootstrap.loginUrls ?? []} update={loginUrls => setBootstrap({ ...bootstrap, loginUrls })} />
           ) : active === 'crypto' ? (
             <CryptoPage />
           ) : (
