@@ -43,8 +43,8 @@ const defaultSkillsDir = resolve(root, 'skills');
 const validSkillId = /^[a-z0-9-]+$/;
 const validScenes = new Set<AiSkillScene>(['birth-case-compare', 'general']);
 
-const TOTAL_BUDGET_MS = 18_000;
-const CHUNK_TIMEOUT_MS = 15_000;
+const TOTAL_BUDGET_MS = 60_000;
+const CHUNK_TIMEOUT_MS = 60_000;
 const PER_CHUNK = 12;
 const CONCURRENCY = 5;
 
