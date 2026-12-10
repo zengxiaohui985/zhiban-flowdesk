@@ -125,6 +125,7 @@ export const aiCompareDiffField = z.object({
 export const aiCompareFullInput = z.object({
   scene: aiSkillScene.default('birth-case-compare'),
   fields: z.array(aiCompareDiffField).max(2000),
+  forceRefresh: z.boolean().optional(),
 });
 export const codeInput = z.object({ name: z.string().trim().min(1, '请填写证照名称').max(50), code: z.string().trim().min(1, '请填写证照编码').max(100) });
 export const recordSchema = z.record(z.string(), z.unknown());
@@ -228,7 +229,7 @@ export type AiCompareFullResult = {
   scene: AiSkillScene;
   skillIds: string[];
   summary: string;
-  stats: { totalDiffs: number; ruleDecided: number; aiDecided: number; abnormal: number; warning: number; normal: number };
+  stats: { totalDiffs: number; ruleDecided: number; aiDecided: number; cacheHit?: number; abnormal: number; warning: number; normal: number };
   items: AiCompareItemResult[];
 };
 export type CodeInput = z.infer<typeof codeInput>;
@@ -346,4 +347,4 @@ export type ConnectionInput = {
   enterpriseHolderType?: string;
   allCategories?: 'omit' | 'empty' | null;
 };
-export { prefilterDiffField } from './diff-rules.ts';
+export { buildShapePair, extractValueShape, prefilterDiffField, type ValueShape } from './diff-rules.ts';

@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind } from '@zhiban/contracts';
+import type { AiCompareLevel, BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind } from '@zhiban/contracts';
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -194,6 +194,17 @@ export function createStore(path: string) {
     },
     clearQueryHistory(kind: QueryHistoryKind) {
       db.prepare('DELETE FROM query_history WHERE kind=?').run(kind);
+    },
+    getAiDiffCache(key: { scopeKey: string; fieldKey: string; shapePair: string; skillHash: string; modelId: string }): { level: AiCompareLevel; reason: string } | null {
+      const row = db
+        .prepare('SELECT level, reason FROM ai_diff_cache WHERE scope_key=? AND field_key=? AND shape_pair=? AND skill_hash=? AND model_id=?')
+        .get(key.scopeKey, key.fieldKey, key.shapePair, key.skillHash, key.modelId) as { level: AiCompareLevel; reason: string } | undefined;
+      return row ?? null;
+    },
+    saveAiDiffCache(row: { scopeKey: string; fieldKey: string; shapePair: string; skillHash: string; modelId: string; level: AiCompareLevel; reason: string }) {
+      db.prepare(
+        'INSERT INTO ai_diff_cache (scope_key, field_key, shape_pair, skill_hash, model_id, level, reason, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(scope_key, field_key, shape_pair, skill_hash, model_id) DO UPDATE SET level=excluded.level, reason=excluded.reason, updated_at=excluded.updated_at',
+      ).run(row.scopeKey, row.fieldKey, row.shapePair, row.skillHash, row.modelId, row.level, row.reason, Date.now());
     },
     close() { db.close(); },
   };

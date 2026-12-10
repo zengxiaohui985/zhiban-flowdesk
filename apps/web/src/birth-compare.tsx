@@ -95,7 +95,7 @@ function JsonDiffModal({
       const right = displayVal(rightObj[key]);
       if (left === right) return { key, left, right, level: 'normal' as const, reason: '' };
       const judged = prefilterDiffField({ scopeKey: 'json', key, label: key, left, right });
-      if (!judged) return { key, left, right, level: 'warning' as const, reason: '格式或口径需人工核对' };
+      if (!judged) return { key, left, right, level: 'abnormal' as const, reason: '格式或口径不一致' };
       return { key, left, right, level: judged.level, reason: judged.reason };
     });
   }, [leftRaw, rightRaw]);
@@ -114,7 +114,7 @@ function JsonDiffModal({
             onChange={v => setOnlyAbnormal(v === 'abnormal')}
             options={[
               { label: `全部（${rows.length}）`, value: 'all' },
-              { label: `仅看异常（${rows.filter(r => r.level !== 'normal').length}）`, value: 'abnormal' },
+              { label: `仅看不一致（${rows.filter(r => r.level !== 'normal').length}）`, value: 'abnormal' },
             ]}
           />
         </Space>
@@ -126,7 +126,7 @@ function JsonDiffModal({
       destroyOnHidden
     >
       {visibleRows.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={onlyAbnormal ? '未发现异常字段' : '两侧均无数据'} />
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={onlyAbnormal ? '未发现不一致字段' : '两侧均无数据'} />
       ) : (
         <Table
           size="small"
@@ -134,7 +134,7 @@ function JsonDiffModal({
           pagination={false}
           rowKey="key"
           dataSource={visibleRows}
-          rowClassName={row => (row.level === 'abnormal' ? 'compare-abnormal-row' : row.level === 'warning' ? 'compare-diff-row' : '')}
+          rowClassName={row => (row.level !== 'normal' ? 'compare-abnormal-row' : '')}
           scroll={{ x: 760, y: 520 }}
           columns={[
             {
@@ -144,8 +144,7 @@ function JsonDiffModal({
               render: (v, row) => (
                 <div>
                   <span className="mono">{v}</span>
-                  {row.level === 'abnormal' && <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>异常</Tag>}
-                  {row.level === 'warning' && <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>需核对</Tag>}
+                  {row.level !== 'normal' && <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>不一致</Tag>}
                   {row.level !== 'normal' && row.reason && <div className="compare-ai-reason">{row.reason}</div>}
                 </div>
               ),
@@ -217,7 +216,7 @@ function DiffTable({
       ai: row.ignored ? undefined : aiMap?.[keyPrefix + row.key],
     }));
     if (filterMode === 'diff') return mapped.filter(row => row.diff);
-    if (filterMode === 'ai-abnormal') return mapped.filter(row => row.ai && (row.ai.level === 'abnormal' || row.ai.level === 'warning'));
+    if (filterMode === 'ai-abnormal') return mapped.filter(row => row.ai && row.ai.level !== 'normal');
     return mapped;
   }, [fields, leftData, rightData, filterMode, aiMap, keyPrefix, ignoredKeys]);
 
@@ -229,17 +228,16 @@ function DiffTable({
       rowKey="key"
       dataSource={rows}
       rowClassName={row => {
-        if (row.ai?.level === 'abnormal') return 'compare-abnormal-row';
-        if (row.ai?.level === 'warning') return 'compare-diff-row';
+        if (row.ai && row.ai.level !== 'normal') return 'compare-abnormal-row';
         if (row.ai?.level === 'normal') return '';
         return row.diff ? 'compare-diff-row' : '';
       }}
       locale={{
         emptyText:
           filterMode === 'ai-abnormal'
-            ? 'AI 未发现异常或需核对字段'
+            ? '未发现不一致字段'
             : filterMode === 'diff'
-              ? '当前视图没有差异字段'
+              ? '当前视图没有字面不同字段'
               : '暂无字段数据',
       }}
       scroll={{ x: 760 }}
@@ -254,16 +252,14 @@ function DiffTable({
                 {label}
               </span>
               {row.ai ? (
-                row.ai.level === 'abnormal' ? (
-                  <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>异常</Tag>
-                ) : row.ai.level === 'warning' ? (
-                  <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>需核对</Tag>
+                row.ai.level !== 'normal' ? (
+                  <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>不一致</Tag>
                 ) : null
               ) : row.diff ? (
-                <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>差异</Tag>
+                <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>不同</Tag>
               ) : null}
-              {row.ai && (row.ai.level === 'abnormal' || row.ai.level === 'warning') && row.ai.source === 'ai' && (
-                <Tag bordered={false} color="purple" style={{ marginLeft: 4, fontSize: 10 }}>AI</Tag>
+              {row.ai && row.ai.level !== 'normal' && row.ai.source === 'ai' && (
+                <Tag color="purple" style={{ marginLeft: 4, fontSize: 10 }}>AI</Tag>
               )}
               {row.ai && row.ai.level !== 'normal' && row.ai.reason && (
                 <div className="compare-ai-reason">{row.ai.reason}</div>
@@ -588,12 +584,12 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
     const counts: Record<string, number> = {};
     if (!fullResult) return counts;
     for (const item of fullResult.items) {
-      if (item.level === 'abnormal') counts[item.scopeKey] = (counts[item.scopeKey] || 0) + 1;
+      if (item.level !== 'normal') counts[item.scopeKey] = (counts[item.scopeKey] || 0) + 1;
     }
     return counts;
   }, [fullResult]);
 
-  async function startFullCompare() {
+  async function startFullCompare(forceRefresh = false) {
     if (!leftCase || !rightCase) return;
     comparePending.current?.abort();
     const controller = new AbortController();
@@ -657,7 +653,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
 
       const res = await api<AiCompareFullResult>(
         '/birth/compare-ai',
-        { scene: 'birth-case-compare', fields: allFields.slice(0, 2000) },
+        { scene: 'birth-case-compare', fields: allFields.slice(0, 2000), forceRefresh },
         { signal: controller.signal },
       );
       if (controller.signal.aborted) return;
@@ -811,11 +807,11 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                   onChange={v => setFilterMode(v as FilterMode)}
                   options={[
                     { label: '全部', value: 'all' },
-                    { label: '字面差异', value: 'diff' },
-                    { label: '仅看异常', value: 'ai-abnormal', disabled: !fullResult },
+                    { label: '字面不同', value: 'diff' },
+                    { label: '仅看不一致', value: 'ai-abnormal', disabled: !fullResult },
                   ]}
                 />
-                <Button size="small" icon={<ReloadOutlined aria-hidden />} onClick={() => void startFullCompare()}>
+                <Button size="small" icon={<ReloadOutlined aria-hidden />} onClick={() => void startFullCompare(true)}>
                   重新比对
                 </Button>
               </Space>
@@ -828,16 +824,18 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
             )}
             {fullResult && (
               <Alert
-                type={fullResult.stats.abnormal > 0 ? 'error' : fullResult.stats.warning > 0 ? 'warning' : 'success'}
+                type={fullResult.stats.abnormal > 0 ? 'error' : 'success'}
                 showIcon
                 style={{ marginBottom: 14 }}
                 title={
                   <Space wrap>
                     <span>{fullResult.summary}</span>
-                    {fullResult.stats.abnormal > 0 && <Tag color="red">异常 {fullResult.stats.abnormal}</Tag>}
-                    {fullResult.stats.warning > 0 && <Tag color="orange">需核对 {fullResult.stats.warning}</Tag>}
+                    {fullResult.stats.abnormal > 0 && <Tag color="red">不一致 {fullResult.stats.abnormal}</Tag>}
                     <span className="muted">
-                      （程序预筛 {fullResult.stats.ruleDecided} 项{fullResult.modelName && fullResult.stats.aiDecided > 0 ? ` · ${fullResult.modelName} 复核 ${fullResult.stats.aiDecided} 项` : ''}）
+                      （程序预筛 {fullResult.stats.ruleDecided} 项
+                      {fullResult.modelName && fullResult.stats.aiDecided > 0
+                        ? ` · ${fullResult.modelName} 复核 ${fullResult.stats.aiDecided} 项${fullResult.stats.cacheHit ? `（含缓存 ${fullResult.stats.cacheHit} 项）` : ''}`
+                        : ''}）
                     </span>
                   </Space>
                 }
@@ -923,7 +921,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                             rowKey="key"
                             dataSource={materialRows}
                             rowClassName={row => (row.abnormal ? 'compare-abnormal-row' : '')}
-                            locale={{ emptyText: filterMode === 'all' ? '暂无材料数据' : '当前事项材料无异常' }}
+                            locale={{ emptyText: filterMode === 'all' ? '暂无材料数据' : '当前事项材料全部一致' }}
                             scroll={{ x: 760 }}
                             columns={[
                               {
@@ -934,7 +932,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                                   <div>
                                     <span className="mono">{v}</span>
                                     {row.abnormal && (
-                                      <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>异常</Tag>
+                                      <Tag color="red" style={{ marginLeft: 6, fontSize: 10 }}>不一致</Tag>
                                     )}
                                     {row.abnormal && row.reason && (
                                       <div className="compare-ai-reason">{row.reason}</div>

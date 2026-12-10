@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
+  buildShapePair,
+  extractValueShape,
   prefilterDiffField,
   type AiCompareFullInput,
   type AiCompareFullResult,
@@ -8,6 +11,7 @@ import {
   type AiCompareLevel,
   type AiSkillInfo,
   type AiSkillScene,
+  type ValueShape,
 } from '@zhiban/contracts';
 export { prefilterDiffField };
 import type { AiModelProfile } from './connections.ts';
@@ -16,9 +20,33 @@ import { bytes } from './transport.ts';
 import { root } from './config.ts';
 import { AppError } from './errors.ts';
 
+export type AiDiffCacheStore = {
+  getAiDiffCache(key: {
+    scopeKey: string;
+    fieldKey: string;
+    shapePair: string;
+    skillHash: string;
+    modelId: string;
+  }): { level: AiCompareLevel; reason: string } | null;
+  saveAiDiffCache(row: {
+    scopeKey: string;
+    fieldKey: string;
+    shapePair: string;
+    skillHash: string;
+    modelId: string;
+    level: AiCompareLevel;
+    reason: string;
+  }): void;
+};
+
 const defaultSkillsDir = resolve(root, 'skills');
 const validSkillId = /^[a-z0-9-]+$/;
 const validScenes = new Set<AiSkillScene>(['birth-case-compare', 'general']);
+
+const TOTAL_BUDGET_MS = 18_000;
+const CHUNK_TIMEOUT_MS = 15_000;
+const PER_CHUNK = 12;
+const CONCURRENCY = 5;
 
 function parseSkillFile(id: string, raw: string): { scene: AiSkillScene; enabled: boolean; body: string } {
   const defaultScene: AiSkillScene = id === 'birth-case-compare' ? 'birth-case-compare' : 'general';
@@ -142,7 +170,7 @@ function buildCompletionsUrl(baseUrl: string): string {
 async function callOpenAiChat(
   model: AiModelProfile,
   messages: { role: 'system' | 'user'; content: string }[],
-  options: { maxTokens?: number; signal?: AbortSignal } = {},
+  options: { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number } = {},
   fetcher: Fetcher = fetch,
 ): Promise<string> {
   const url = buildCompletionsUrl(model.baseUrl);
@@ -155,13 +183,16 @@ async function callOpenAiChat(
   };
   if (options.maxTokens) body.max_tokens = options.maxTokens;
 
+  const timeoutMs = options.timeoutMs ?? 60_000;
   let response: Response;
   try {
     response = await fetcher(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs),
       redirect: 'error',
     });
   } catch (error) {
@@ -217,12 +248,21 @@ function stripJsonFence(text: string): string {
   return start >= 0 && end > start ? withoutThink.slice(start, end + 1) : withoutThink;
 }
 
-// ---------- 第一阶段：程序确定性预筛规则（复用 @zhiban/contracts 的 prefilterDiffField） ----------
+function hashSkills(skills: AiSkillInfo[]): string {
+  const raw = skills.map(s => `${s.id}:${s.content}`).join('\n---\n');
+  return createHash('sha256').update(raw).digest('hex').slice(0, 16);
+}
+
+/** 统一归一化为两级：normal 或 abnormal（不再输出 warning） */
+function normalizeLevel(raw: unknown): 'normal' | 'abnormal' {
+  return raw === 'normal' ? 'normal' : 'abnormal';
+}
 
 /**
- * 全事项两阶段比对：
- * 1) 程序先确定性预筛全部字面差异字段
- * 2) 仅将程序无法确定的字段打包交给大模型，并注入当前场景下全部已启用的 SKILL.md 规则
+ * 全事项三层比对引擎：
+ * 1) 第一层：纯值模式确定性预筛（不依赖业务字段名白名单）
+ * 2) 第二层：SQLite 异构模式缓存（按 scope + field + shapePair + skillHash + modelId）
+ * 3) 第三层：5 路并发 AI 复核 + 18 秒总预算熔断（单片超时不拖垮整体）
  */
 export async function analyzeFullCaseDiff(
   model: AiModelProfile | null,
@@ -230,140 +270,210 @@ export async function analyzeFullCaseDiff(
   input: AiCompareFullInput,
   signal?: AbortSignal,
   fetcher: Fetcher = fetch,
+  cacheStore?: AiDiffCacheStore,
 ): Promise<AiCompareFullResult> {
   const decided: AiCompareItemResult[] = [];
-  const uncertain: (AiCompareFullInput['fields'][number] & { cid: string })[] = [];
+  const uncertain: (AiCompareFullInput['fields'][number] & {
+    cid: string;
+    leftShape: ValueShape;
+    rightShape: ValueShape;
+    cacheable: boolean;
+  })[] = [];
 
   for (let i = 0; i < input.fields.length; i++) {
     const f = input.fields[i];
     const hit = prefilterDiffField(f);
     if (hit) {
-      decided.push({ scopeKey: f.scopeKey, key: f.key, level: hit.level, reason: hit.reason, source: 'rule' });
+      decided.push({
+        scopeKey: f.scopeKey,
+        key: f.key,
+        level: normalizeLevel(hit.level),
+        reason: hit.reason,
+        source: 'rule',
+      });
     } else {
-      uncertain.push({ ...f, cid: `${f.scopeKey}::${f.key}` });
+      const leftShape = extractValueShape(f.left);
+      const rightShape = extractValueShape(f.right);
+      uncertain.push({
+        ...f,
+        cid: `${f.scopeKey}::${f.key}`,
+        leftShape,
+        rightShape,
+        cacheable: leftShape !== rightShape,
+      });
     }
   }
 
   const ruleDecided = decided.length;
+  let cacheHitCount = 0;
   let aiDecidedCount = 0;
   let aiSummary = '';
 
+  const skillHash = hashSkills(skills);
+  const needAi: typeof uncertain = [];
+
   if (uncertain.length > 0 && model && skills.length > 0) {
-    const startedAt = Date.now();
-    const capped = uncertain.slice(0, 250);
-    // 15 条以内只发 1 次请求；超过 15 条按均分分片，避免出现 25+1 的多余尾片
-    const chunkCount = capped.length <= 15 ? 1 : Math.ceil(capped.length / 12);
-    const perChunk = Math.ceil(capped.length / chunkCount);
-    const chunks: (typeof capped)[] = [];
-    for (let i = 0; i < capped.length; i += perChunk) {
-      chunks.push(capped.slice(i, i + perChunk));
-    }
-
-    console.log(
-      `[ai-compare] start total=${input.fields.length} rule=${ruleDecided} uncertain=${capped.length} chunks=${chunks.length} model=${model.model} skills=[${skills.map(s => s.id).join(',')}] keys=[${capped.slice(0, 20).map(i => i.key).join(',')}]`,
-    );
-
-    const mergedRules =
-      skills.length === 1
-        ? skills[0].content
-        : skills.map((s, idx) => `## 规则 ${idx + 1}：${s.name}（${s.id}）\n\n${s.content}`).join('\n\n---\n\n');
-    const systemPrompt = `${mergedRules}
-
-说明：以下字段已经过程序预筛，均为需结合业务语义判断的待定字段。请简洁快速判定，直接输出合法 JSON（不要输出多余解释）：
-{"summary":"一句话结论","items":[{"cid":"原cid","level":"abnormal|warning|normal","reason":"15~30字中文理由"}]}`;
-
-    const validLevels = new Set<AiCompareLevel>(['abnormal', 'warning', 'normal']);
-    const aiByCid = new Map<string, { level: AiCompareLevel; reason: string }>();
-    const summaries: string[] = [];
-
-    const runChunk = async (chunk: typeof capped, idx: number) => {
-      const t0 = Date.now();
-      const userPrompt = JSON.stringify(
-        chunk.map(item => ({
-          cid: item.cid,
-          scope: item.scopeLabel,
-          label: item.label,
-          left: item.left.slice(0, 120),
-          right: item.right.slice(0, 120),
-        })),
-      );
-      const rawText = await callOpenAiChat(
-        model,
-        [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        { signal },
-        fetcher,
-      );
-      let parsed: { summary?: unknown; items?: unknown };
-      try {
-        parsed = JSON.parse(stripJsonFence(rawText)) as { summary?: unknown; items?: unknown };
-      } catch {
-        throw new AppError('AI_PARSE', `模型「${model.name}」返回的内容不是合法 JSON，请重试或更换模型`, 502);
-      }
-      const rows = Array.isArray(parsed.items) ? parsed.items : [];
-      for (const row of rows) {
-        if (!row || typeof row !== 'object') continue;
-        const rec = row as Record<string, unknown>;
-        const cid = typeof rec.cid === 'string' ? rec.cid : '';
-        const level = validLevels.has(rec.level as AiCompareLevel) ? (rec.level as AiCompareLevel) : 'warning';
-        const reason = typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : 'AI 建议人工核对';
-        if (cid) aiByCid.set(cid, { level, reason });
-      }
-      if (typeof parsed.summary === 'string' && parsed.summary.trim()) summaries.push(parsed.summary.trim());
-      console.log(`[ai-compare] chunk ${idx + 1}/${chunks.length} done elapsed=${Date.now() - t0}ms items=${rows.length}`);
-    };
-
-    // 最多 3 路并发执行分片
-    const CONCURRENCY = 3;
-    let nextIdx = 0;
-    const workers = Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, async () => {
-      while (nextIdx < chunks.length) {
-        const current = nextIdx++;
-        await runChunk(chunks[current], current);
-      }
-    });
-    await Promise.all(workers);
-
     for (const item of uncertain) {
-      const judged = aiByCid.get(item.cid);
-      if (judged) {
-        decided.push({ scopeKey: item.scopeKey, key: item.key, level: judged.level, reason: judged.reason, source: 'ai' });
-        aiDecidedCount++;
-      } else {
-        decided.push({ scopeKey: item.scopeKey, key: item.key, level: 'warning', reason: '待人工核对', source: 'rule' });
+      if (item.cacheable && !input.forceRefresh && cacheStore) {
+        const cached = cacheStore.getAiDiffCache({
+          scopeKey: item.scopeKey,
+          fieldKey: item.key,
+          shapePair: buildShapePair(item.leftShape, item.rightShape),
+          skillHash,
+          modelId: model.id,
+        });
+        if (cached) {
+          decided.push({
+            scopeKey: item.scopeKey,
+            key: item.key,
+            level: normalizeLevel(cached.level),
+            reason: cached.reason,
+            source: 'ai',
+          });
+          cacheHitCount++;
+          aiDecidedCount++;
+          continue;
+        }
       }
+      needAi.push(item);
     }
-    if (summaries.length === 1) aiSummary = summaries[0];
-    console.log(`[ai-compare] done elapsed=${Date.now() - startedAt}ms aiDecided=${aiDecidedCount}`);
+
+    if (needAi.length > 0) {
+      const startedAt = Date.now();
+      const deadline = startedAt + TOTAL_BUDGET_MS;
+      const capped = needAi.slice(0, 250);
+      const chunkCount = capped.length <= 15 ? 1 : Math.ceil(capped.length / PER_CHUNK);
+      const perChunk = Math.ceil(capped.length / chunkCount);
+      const chunks: (typeof capped)[] = [];
+      for (let i = 0; i < capped.length; i += perChunk) {
+        chunks.push(capped.slice(i, i + perChunk));
+      }
+
+      console.log(
+        `[ai-compare] start total=${input.fields.length} rule=${ruleDecided} cacheHit=${cacheHitCount} needAi=${capped.length} chunks=${chunks.length} model=${model.model} skills=[${skills.map(s => s.id).join(',')}]`,
+      );
+
+      const mergedRules =
+        skills.length === 1
+          ? skills[0].content
+          : skills.map((s, idx) => `## 规则 ${idx + 1}：${s.name}（${s.id}）\n\n${s.content}`).join('\n\n---\n\n');
+      const systemPrompt = `${mergedRules}
+
+说明：以下字段已经过程序预筛，均为需结合业务语义判断的待定字段。请简洁快速判定，仅分两类（normal 或 abnormal，不要输出 warning），直接输出合法 JSON（不要输出多余解释）：
+{"summary":"一句话结论","items":[{"cid":"原cid","level":"abnormal|normal","reason":"15~30字中文理由"}]}`;
+
+      const aiByCid = new Map<string, { level: 'normal' | 'abnormal'; reason: string }>();
+      const summaries: string[] = [];
+
+      const runChunk = async (chunk: typeof capped, idx: number) => {
+        const remain = deadline - Date.now();
+        if (remain <= 1000) return;
+        const t0 = Date.now();
+        const userPrompt = JSON.stringify(
+          chunk.map(item => ({
+            cid: item.cid,
+            scope: item.scopeLabel,
+            label: item.label,
+            left: item.left.slice(0, 120),
+            right: item.right.slice(0, 120),
+          })),
+        );
+        try {
+          const rawText = await callOpenAiChat(
+            model,
+            [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            { signal, timeoutMs: Math.min(CHUNK_TIMEOUT_MS, remain) },
+            fetcher,
+          );
+          const parsed = JSON.parse(stripJsonFence(rawText)) as { summary?: unknown; items?: unknown };
+          const rows = Array.isArray(parsed.items) ? parsed.items : [];
+          for (const row of rows) {
+            if (!row || typeof row !== 'object') continue;
+            const rec = row as Record<string, unknown>;
+            const cid = typeof rec.cid === 'string' ? rec.cid : '';
+            const level = normalizeLevel(rec.level);
+            const reason = typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : 'AI 判定存在口径不一致';
+            if (cid) aiByCid.set(cid, { level, reason });
+          }
+          if (typeof parsed.summary === 'string' && parsed.summary.trim()) summaries.push(parsed.summary.trim());
+          console.log(`[ai-compare] chunk ${idx + 1}/${chunks.length} done elapsed=${Date.now() - t0}ms items=${rows.length}`);
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          console.log(`[ai-compare] chunk ${idx + 1}/${chunks.length} fallback elapsed=${Date.now() - t0}ms err=${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
+
+      let nextIdx = 0;
+      const workers = Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, async () => {
+        while (nextIdx < chunks.length) {
+          const current = nextIdx++;
+          await runChunk(chunks[current], current);
+        }
+      });
+      await Promise.all(workers);
+
+      for (const item of needAi) {
+        const judged = aiByCid.get(item.cid);
+        if (judged) {
+          decided.push({ scopeKey: item.scopeKey, key: item.key, level: judged.level, reason: judged.reason, source: 'ai' });
+          aiDecidedCount++;
+          if (item.cacheable && cacheStore) {
+            cacheStore.saveAiDiffCache({
+              scopeKey: item.scopeKey,
+              fieldKey: item.key,
+              shapePair: buildShapePair(item.leftShape, item.rightShape),
+              skillHash,
+              modelId: model.id,
+              level: judged.level,
+              reason: judged.reason,
+            });
+          }
+        } else {
+          decided.push({ scopeKey: item.scopeKey, key: item.key, level: 'abnormal', reason: 'AI 复核未返回或超时，请人工确认', source: 'rule' });
+        }
+      }
+      if (summaries.length === 1 && cacheHitCount === 0) aiSummary = summaries[0];
+      console.log(`[ai-compare] done elapsed=${Date.now() - startedAt}ms aiDecided=${aiDecidedCount} cacheHit=${cacheHitCount}`);
+    }
   } else if (uncertain.length > 0 && (!model || skills.length === 0)) {
-    const fallbackReason = !model ? '未配置 AI 模型，需人工核对' : '当前场景未启用 AI 规则，需人工核对';
+    const fallbackReason = !model ? '未配置 AI 模型，暂标为不一致' : '当前场景未启用 AI 规则，暂标为不一致';
     for (const item of uncertain) {
-      decided.push({ scopeKey: item.scopeKey, key: item.key, level: 'warning', reason: fallbackReason, source: 'rule' });
+      decided.push({ scopeKey: item.scopeKey, key: item.key, level: 'abnormal', reason: fallbackReason, source: 'rule' });
     }
   }
 
-  const abnormal = decided.filter(i => i.level === 'abnormal').length;
-  const warning = decided.filter(i => i.level === 'warning').length;
+  const abnormal = decided.filter(i => i.level !== 'normal').length;
   const normal = decided.filter(i => i.level === 'normal').length;
 
   const summary =
     aiSummary ||
     (input.fields.length === 0
-      ? '两个办件全部字段完全一致，无任何差异。'
+      ? '两个办件全部字段完全一致。'
       : !model && uncertain.length > 0
-        ? `程序已预筛 ${ruleDecided} 项；未配置默认 AI 模型，其余 ${uncertain.length} 项标记为待核对。`
+        ? `程序预筛 ${ruleDecided} 项；未配置默认 AI 模型，其余 ${uncertain.length} 项标为不一致。`
         : skills.length === 0 && uncertain.length > 0
-          ? `程序已预筛 ${ruleDecided} 项；当前场景未启用 AI 规则，其余 ${uncertain.length} 项标记为待核对。`
-          : `全事项共比对 ${decided.length} 处字面差异，发现 ${abnormal} 处异常差异、${warning} 处需核对。`);
+          ? `程序预筛 ${ruleDecided} 项；当前场景未启用 AI 规则，其余 ${uncertain.length} 项标为不一致。`
+          : abnormal > 0
+            ? `全事项共比对 ${decided.length} 处字面不同，发现 ${abnormal} 处不一致。`
+            : `全事项共比对 ${decided.length} 处字面不同，未发现不一致。`);
 
   return {
     modelName: model && skills.length > 0 ? model.name : null,
     scene: input.scene,
     skillIds: skills.map(s => s.id),
     summary,
-    stats: { totalDiffs: decided.length, ruleDecided, aiDecided: aiDecidedCount, abnormal, warning, normal },
+    stats: {
+      totalDiffs: decided.length,
+      ruleDecided,
+      aiDecided: aiDecidedCount,
+      cacheHit: cacheHitCount,
+      abnormal,
+      warning: 0,
+      normal,
+    },
     items: decided,
   };
 }

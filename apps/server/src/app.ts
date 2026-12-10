@@ -203,7 +203,7 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     let model = null;
     try { model = configs().resolveAiModel(); } catch { model = null; }
     const skills = resolveSceneSkills(body.scene);
-    return c.json(ok(await analyzeFullCaseDiff(model, skills, body, c.req.raw.signal)));
+    return c.json(ok(await analyzeFullCaseDiff(model, skills, body, c.req.raw.signal, fetch, store)));
   });
   function binary(file: { data: Uint8Array; type: string }, filename: string, preview: boolean) {
     const safe = filename.replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 180) || '材料';

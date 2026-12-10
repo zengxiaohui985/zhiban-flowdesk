@@ -92,7 +92,7 @@ test('multi-skill manager supports scene binding, enabled toggle, CRUD and block
   }
 });
 
-test('prefilterDiffField classifies deterministic diffs and leaves semantic diffs for LLM', () => {
+test('prefilterDiffField classifies deterministic diffs by value shape and leaves semantic diffs for LLM', () => {
   const idNormal = prefilterDiffField({
     scopeKey: 'main',
     key: 'motherCardNo',
@@ -129,21 +129,50 @@ test('prefilterDiffField classifies deterministic diffs and leaves semantic diff
   });
   assert.equal(divNormal?.level, 'normal');
 
+  // 户籍区与居住区 12 位 vs 6 位统一由程序判为不一致
+  const hjqMismatch = prefilterDiffField({
+    scopeKey: 'sub:yibao',
+    key: 'fieldData.hjq',
+    label: '户籍区',
+    left: '310113000000',
+    right: '652801',
+  });
+  const jzqMismatch = prefilterDiffField({
+    scopeKey: 'sub:yibao',
+    key: 'fieldData.jzq',
+    label: '居住区',
+    left: '310113000000',
+    right: '652801',
+  });
+  assert.equal(hjqMismatch?.level, 'abnormal');
+  assert.equal(jzqMismatch?.level, 'abnormal');
+
+  // 仅省市区 vs 门牌详址直接判不一致；医院名不误判
+  const addrMismatch = prefilterDiffField({
+    scopeKey: 'sub:yibao',
+    key: 'fieldData.hjdz',
+    label: '户籍地地址',
+    left: '上海市宝山区',
+    right: '新疆维吾尔自治区南京路102栋12单元602室',
+  });
+  assert.equal(addrMismatch?.level, 'abnormal');
+
   const cnNormal = prefilterDiffField({
     scopeKey: 'sub:01',
     key: 'itemFormJson.hospital',
     label: '分娩医院',
     left: '上海市第一妇婴保健院',
-    right: '上海交通大学医学院附属新华医院',
+    right: '上海市宝山区妇幼保健所',
   });
   assert.equal(cnNormal?.level, 'normal');
 
+  // 单字姓名疑似截断，交由 AI 复核
   const semantic = prefilterDiffField({
     scopeKey: 'sub:01',
-    key: 'itemFormJson.orgCode',
-    label: '机构编码',
-    left: '310104',
-    right: '310104001001',
+    key: 'fieldData.xm',
+    label: '新生儿姓名',
+    left: '余禹泽',
+    right: '余',
   });
   assert.equal(semantic, null);
 });
@@ -201,9 +230,9 @@ test('analyzeFullCaseDiff merges enabled scene skills and skips LLM when no mode
                 summary: '待定字段中未发现异常',
                 items: [
                   {
-                    cid: 'sub:01::itemFormJson.orgCode',
+                    cid: 'sub:01::fieldData.xm',
                     level: 'abnormal',
-                    reason: '一侧为6位区划码、另一侧为12位社区码，编码层级不一致',
+                    reason: '右办件新生儿姓名仅一字，疑似截断',
                   },
                 ],
               }),
@@ -222,7 +251,7 @@ test('analyzeFullCaseDiff merges enabled scene skills and skips LLM when no mode
     fields: [
       { scopeKey: 'main', scopeLabel: '主表信息', key: 'motherCardNo', label: '母亲身份证号', left: '310101199001010022', right: '—' },
       { scopeKey: 'main', scopeLabel: '主表信息', key: 'babyName', label: '婴儿姓名', left: '小甲', right: '小乙' },
-      { scopeKey: 'sub:01', scopeLabel: '出生医学证明', key: 'itemFormJson.orgCode', label: '机构编码', left: '310104', right: '310104001001' },
+      { scopeKey: 'sub:01', scopeLabel: '出生医学证明', key: 'fieldData.xm', label: '新生儿姓名', left: '余禹泽', right: '余' },
     ],
   };
 
@@ -240,11 +269,13 @@ test('analyzeFullCaseDiff merges enabled scene skills and skips LLM when no mode
   assert.equal(calls, 2);
   assert.equal(noSkills.stats.ruleDecided, 2);
   assert.equal(noSkills.stats.aiDecided, 0);
-  assert.equal(noSkills.stats.warning, 1);
+  assert.equal(noSkills.stats.warning, 0);
+  assert.equal(noSkills.stats.abnormal, 2);
 
   // No model configured -> skip LLM cleanly
   const noModel = await analyzeFullCaseDiff(null, skills, input, undefined, fetcher);
   assert.equal(calls, 2);
   assert.equal(noModel.stats.ruleDecided, 2);
-  assert.equal(noModel.stats.warning, 1);
+  assert.equal(noModel.stats.warning, 0);
+  assert.equal(noModel.stats.abnormal, 2);
 });
