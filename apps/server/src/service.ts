@@ -2,6 +2,8 @@ import { createCipheriv, createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { caseRecordSchema, materialSchema, bookDataSchema, certificateSchema, recordSchema, hukouRecordSchema } from '@zhiban/contracts';
 import type {
+  BirthCompareAppliesInput,
+  BirthCompareApplyItem,
   BirthCompareCaseResult,
   BirthCompareFetchInput,
   BirthMockCompleteInput,
@@ -354,6 +356,118 @@ export function createService(mode: 'sample' | 'live', config?: RuntimeConnectio
       }
       const loginUrl = `${targetOrigin}/${input.userType}/shspace/loginsso/in?access_token=${encodeURIComponent(token)}${callbackUrl ? `&callback=${encodeURIComponent(callbackUrl)}` : ''}`;
       return { env: input.env, targetOrigin, userId: input.userId, userType: input.userType, token, loginUrl, ...(callbackUrl ? { callbackUrl } : {}) };
+    },
+    async birthCompareApplies(input: BirthCompareAppliesInput, signal?: AbortSignal): Promise<BirthCompareApplyItem[]> {
+      if (mode === 'sample') return [];
+      const targetOrigin = input.env === 'production' ? 'https://zwdt.sh.gov.cn' : 'https://zwdtyjschange.sh.gov.cn';
+      const envLabel = input.env === 'production' ? '正式' : '测试';
+      const timeoutSignal = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000));
+
+      const authUrl = `https://zwdtuser.sh.gov.cn/uc/oauth2.0/authorize.do?zwdtsw_user_id=${encodeURIComponent(input.userId)}`;
+      let authRes: Response;
+      try {
+        authRes = await fetcher(authUrl, { method: 'GET', signal: timeoutSignal(), redirect: 'manual' });
+      } catch (error) {
+        const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+        throw new AppError('UPSTREAM_NETWORK', signal?.aborted ? '请求已取消' : `获取登录 Token 失败${code ? `（${code}）` : ''}，请检查网络及 VPN`, 502);
+      }
+      if (!authRes.ok) throw new AppError('UPSTREAM_HTTP', `获取登录 Token 失败：HTTP ${authRes.status}`, 502);
+      const token = new TextDecoder().decode(await bytes(authRes, 64 * 1024)).trim();
+      if (!token || token.startsWith('<')) throw new AppError('RESPONSE_FORMAT', '授权接口未返回有效的 access_token', 502);
+
+      const cookieJar = new Map<string, { name: string; value: string }>();
+      const collectCookies = (res: Response) => {
+        const rawList = typeof res.headers.getSetCookie === 'function'
+          ? res.headers.getSetCookie()
+          : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')!] : []);
+        for (const item of rawList) {
+          const parts = item.split(';').map(p => p.trim());
+          const pair = parts[0];
+          const eq = pair?.indexOf('=');
+          if (!pair || !eq || eq <= 0) continue;
+          const name = pair.slice(0, eq).trim();
+          const value = pair.slice(eq + 1).trim();
+          const pathAttr = parts.find(p => /^path=/i.test(p))?.slice(5) || '/';
+          cookieJar.set(`${name}@${pathAttr}`, { name, value });
+        }
+      };
+      const cookieHeader = () => [...cookieJar.values()].map(c => `${c.name}=${c.value}`).join('; ');
+
+      let ssoUrl = `${targetOrigin}/smzy/shspace/loginsso/in?access_token=${encodeURIComponent(token)}`;
+      for (let hop = 0; hop < 5; hop++) {
+        let ssoRes: Response;
+        try {
+          const headers: Record<string, string> = { Accept: '*/*' };
+          const ck = cookieHeader();
+          if (ck) headers.Cookie = ck;
+          ssoRes = await fetcher(ssoUrl, { method: 'GET', headers, signal: timeoutSignal(), redirect: 'manual' });
+        } catch (error) {
+          const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+          const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+          throw new AppError('UPSTREAM_NETWORK', signal?.aborted ? '请求已取消' : `SSO 登录（${envLabel}）失败${code ? `（${code}）` : ''}`, 502);
+        }
+        collectCookies(ssoRes);
+        const location = ssoRes.headers.get('location');
+        if (ssoRes.status >= 300 && ssoRes.status < 400 && location) {
+          const next = new URL(location, ssoUrl);
+          if (next.origin !== targetOrigin) break;
+          ssoUrl = next.toString();
+          continue;
+        }
+        break;
+      }
+
+      const headers: Record<string, string> = { Accept: '*/*' };
+      const ck = cookieHeader();
+      if (ck) headers.Cookie = ck;
+
+      const endpoints = [
+        `${targetOrigin}/smzy/onething-born-sh/api/v1/born/mother/applies/mine?pageNo=1&pageSize=999`,
+        `${targetOrigin}/smzy/onething-born-sh/api/v1/born/mother/applies/pending-father-sign?pageNo=1&pageSize=999`,
+      ];
+
+      const results = await Promise.allSettled(
+        endpoints.map(async url => {
+          const res = await fetcher(url, { method: 'GET', headers, signal: timeoutSignal(), redirect: 'manual' });
+          if (res.status >= 300 && res.status < 400) {
+            throw new AppError('UPSTREAM_AUTH', `获取办件列表（${envLabel}）被重定向（HTTP ${res.status}）`, 502);
+          }
+          if (!res.ok) throw new AppError('UPSTREAM_HTTP', `获取办件列表（${envLabel}）失败：HTTP ${res.status}`, 502);
+          const raw = parse(recordSchema, await jsonResponse(res));
+          if (Number(raw.errorCode) !== 0 && raw.result !== 0) {
+            throw new AppError('BUSINESS_FAILED', String(raw.errMsg || raw.message || '获取办件列表失败'), 502);
+          }
+          const dataObj = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? (raw.data as Record<string, unknown>) : null;
+          const recs = Array.isArray(dataObj?.records) ? dataObj.records : [];
+          return recs
+            .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && typeof (item as Record<string, unknown>).applyNo === 'string')
+            .map(item => ({
+              applyNo: String(item.applyNo).trim(),
+              ...(typeof item.insertTime === 'string' && item.insertTime.trim() ? { insertTime: item.insertTime.trim() } : {}),
+            }))
+            .filter(item => !!item.applyNo);
+        }),
+      );
+
+      const merged = new Map<string, BirthCompareApplyItem>();
+      let anySuccess = false;
+      let firstErr: unknown = null;
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          anySuccess = true;
+          for (const item of r.value) {
+            const prev = merged.get(item.applyNo);
+            if (!prev || ((item.insertTime || '') > (prev.insertTime || ''))) {
+              merged.set(item.applyNo, item);
+            }
+          }
+        } else if (!firstErr) {
+          firstErr = r.reason;
+        }
+      }
+      if (!anySuccess && firstErr) throw firstErr;
+      return [...merged.values()].sort((a, b) => (b.insertTime || '').localeCompare(a.insertTime || ''));
     },
     async birthCompareCase(input: BirthCompareFetchInput, signal?: AbortSignal): Promise<BirthCompareCaseResult> {
       const targetOrigin = input.env === 'production' ? 'https://zwdt.sh.gov.cn' : 'https://zwdtyjschange.sh.gov.cn';

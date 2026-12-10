@@ -48,6 +48,10 @@ export const loginTokenInput = z.object({
     .refine(v => !v || /^https?:\/\//i.test(v), '跳转地址需以 http:// 或 https:// 开头')
     .optional(),
 });
+export const birthCompareAppliesInput = z.object({
+  userId: z.string().trim().min(1, '请填写 userId').max(120),
+  env: loginEnv,
+});
 export const birthCompareFetchInput = z.object({
   applyNo: z.string().trim().min(1, '请填写办件编码').max(120),
   userId: z.string().trim().min(1, '请填写 userId').max(120),
@@ -158,6 +162,8 @@ export type LoginAccountInput = z.infer<typeof loginAccountInput>;
 export type LoginUrlScope = z.infer<typeof loginUrlScope>;
 export type LoginUrlInput = z.infer<typeof loginUrlInput>;
 export type LoginTokenInput = z.infer<typeof loginTokenInput>;
+export type BirthCompareAppliesInput = z.infer<typeof birthCompareAppliesInput>;
+export type BirthCompareApplyItem = { applyNo: string; insertTime?: string };
 export type BirthCompareFetchInput = z.infer<typeof birthCompareFetchInput>;
 export type BirthMockCompleteInput = z.infer<typeof birthMockCompleteInput>;
 export type LoginAccount = { id: string; name: string; userId: string; userType: LoginUserType };

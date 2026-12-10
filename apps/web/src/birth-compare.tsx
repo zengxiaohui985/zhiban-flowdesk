@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftOutlined, DeleteOutlined, DiffOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Alert, AutoComplete, Badge, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Spin, Table, Tabs, Tag } from 'antd';
-import { prefilterDiffField, type AiCompareFullResult, type AiCompareItemResult, type BirthCompareCaseResult, type DataRecord, type LoginAccount, type LoginEnv } from '@zhiban/contracts';
+import { prefilterDiffField, type AiCompareFullResult, type AiCompareItemResult, type BirthCompareApplyItem, type BirthCompareCaseResult, type DataRecord, type LoginAccount, type LoginEnv } from '@zhiban/contracts';
 import { api, errorMessage } from './api.ts';
 import { ErrorState, Section } from './components.tsx';
 import {
@@ -332,18 +332,25 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
   function openAddModal() {
     setError('');
     const defaultAcc = accounts[0];
+    const defaultUserId = defaultAcc?.userId || '';
     setAccountPick(defaultAcc ? defaultAcc.id : '__custom__');
     form.resetFields();
     form.setFieldsValue({
       env: 'test',
       applyNo: '',
-      userId: defaultAcc?.userId || '',
+      userId: defaultUserId,
     });
     setModalOpen(true);
+    if (defaultUserId) void loadRemoteApplies('test', defaultUserId, true);
+    else setRemoteApplies([]);
   }
 
   const [refreshingId, setRefreshingId] = useState('');
   const [cachedHistory, setCachedHistory] = useState<BirthCompareCaseResult[]>([]);
+  const [remoteApplies, setRemoteApplies] = useState<BirthCompareApplyItem[]>([]);
+  const [appliesBusy, setAppliesBusy] = useState(false);
+  const appliesPending = useRef<AbortController | null>(null);
+  const lastAppliesKey = useRef('');
 
   async function loadCachedHistory() {
     try {
@@ -355,20 +362,56 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
 
   useEffect(() => {
     void loadCachedHistory();
+    return () => appliesPending.current?.abort();
   }, []);
 
-  function pickCachedCase(cached: BirthCompareCaseResult) {
-    const existing = cases.find(c => c.env === cached.env && c.applyNo === cached.applyNo && c.userId === cached.userId);
-    if (!existing) {
-      const item: LoadedCase = { ...cached, localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` };
+  async function loadRemoteApplies(env: LoginEnv, userId: string, force = false) {
+    const trimmedUserId = userId.trim();
+    if (!trimmedUserId) {
+      setRemoteApplies([]);
+      lastAppliesKey.current = '';
+      return;
+    }
+    const key = `${env}::${trimmedUserId}`;
+    if (!force && lastAppliesKey.current === key) return;
+    lastAppliesKey.current = key;
+    appliesPending.current?.abort();
+    const controller = new AbortController();
+    appliesPending.current = controller;
+    setAppliesBusy(true);
+    try {
+      const list = await api<BirthCompareApplyItem[]>('/birth/compare-applies', { env, userId: trimmedUserId }, { signal: controller.signal });
+      if (!controller.signal.aborted) setRemoteApplies(list);
+    } catch {
+      if (!controller.signal.aborted) setRemoteApplies([]);
+    } finally {
+      if (!controller.signal.aborted) setAppliesBusy(false);
+    }
+  }
+
+  async function fetchAndAddCase(values: { env: LoginEnv; applyNo: string; userId: string }) {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api<BirthCompareCaseResult>('/birth/compare-case', values, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      const item: LoadedCase = { ...res, localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` };
       setCases(old => {
-        const next = old.length < 2 ? [...old, item] : [old[0], item];
+        const next = [...old.slice(0, 1), item];
         if (!leftId || old.length === 0) setLeftId(item.localId);
         else setRightId(item.localId);
         return next;
       });
+      setModalOpen(false);
+      void loadCachedHistory();
+    } catch (err) {
+      if (!controller.signal.aborted) setError(errorMessage(err));
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
     }
-    setModalOpen(false);
   }
 
 
@@ -394,27 +437,10 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
   async function handleAddCase() {
     try {
       const values = await form.validateFields();
-      pending.current?.abort();
-      const controller = new AbortController();
-      pending.current = controller;
-      setBusy(true);
-      setError('');
-      const res = await api<BirthCompareCaseResult>('/birth/compare-case', values, { signal: controller.signal });
-      if (controller.signal.aborted) return;
-      const item: LoadedCase = { ...res, localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` };
-      setCases(old => {
-        const next = [...old.slice(0, 1), item];
-        if (!leftId || old.length === 0) setLeftId(item.localId);
-        else setRightId(item.localId);
-        return next;
-      });
-      setModalOpen(false);
-      void loadCachedHistory();
+      await fetchAndAddCase(values);
     } catch (err) {
       if (err && typeof err === 'object' && 'errorFields' in err) return;
       setError(errorMessage(err));
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -972,59 +998,16 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
         <Form form={form} layout="vertical" className="code-form">
           <Form.Item name="env" label="环境" rules={[{ required: true }]}>
             <Segmented
+              onChange={value => {
+                const nextEnv = value as LoginEnv;
+                const uid = String(form.getFieldValue('userId') || '');
+                void loadRemoteApplies(nextEnv, uid, true);
+              }}
               options={[
                 { label: '测试环境', value: 'test' },
                 { label: '正式环境', value: 'production' },
               ]}
             />
-          </Form.Item>
-          <Form.Item
-            name="applyNo"
-            label="办件编码"
-            rules={[{ required: true, whitespace: true, message: '请输入办件编码' }]}
-          >
-            <AutoComplete
-              popupMatchSelectWidth={380}
-              onSelect={(_, option) => {
-                const hit = (option as { cachedItem?: BirthCompareCaseResult }).cachedItem;
-                if (hit) pickCachedCase(hit);
-              }}
-              filterOption={(inputValue, option) => {
-                const q = inputValue.trim().toLowerCase();
-                if (!q) return true;
-                const text = ((option as { searchText?: string }).searchText || '').toLowerCase();
-                return text.includes(q);
-              }}
-              options={cachedHistory.map(cached => {
-                const main = getMain(cached.caseData);
-                const personName = (typeof main.babyName === 'string' && main.babyName.trim())
-                  || (typeof main.motherName === 'string' && main.motherName.trim())
-                  || '';
-                return {
-                  key: `${cached.env}::${cached.applyNo}::${cached.userId}`,
-                  value: cached.applyNo,
-                  searchText: `${cached.applyNo} ${personName}`,
-                  cachedItem: cached,
-                  label: (
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, width: '100%' }}>
-                      <Space size={6}>
-                        <Tag bordered={false} color={cached.env === 'production' ? 'green' : 'blue'} style={{ margin: 0 }}>
-                          {cached.env === 'production' ? '正式' : '测试'}
-                        </Tag>
-                        <span className="mono" style={{ fontWeight: 500 }}>{cached.applyNo}</span>
-                      </Space>
-                      {personName && (
-                        <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {personName}
-                        </span>
-                      )}
-                    </div>
-                  ),
-                };
-              })}
-            >
-              <Input placeholder="请输入办件编码，或点击选择历史记录" allowClear autoComplete="off" />
-            </AutoComplete>
           </Form.Item>
           {accounts.length > 0 && (
             <Form.Item label="快捷选择常用账号">
@@ -1034,11 +1017,17 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                 value={accountPick}
                 onChange={value => {
                   setAccountPick(value);
+                  const env = (form.getFieldValue('env') || 'test') as LoginEnv;
                   if (value === '__custom__') {
                     form.setFieldValue('userId', '');
+                    setRemoteApplies([]);
+                    lastAppliesKey.current = '';
                   } else {
                     const acc = accounts.find(a => a.id === value);
-                    if (acc) form.setFieldValue('userId', acc.userId);
+                    if (acc) {
+                      form.setFieldValue('userId', acc.userId);
+                      void loadRemoteApplies(env, acc.userId, true);
+                    }
                   }
                 }}
                 options={[
@@ -1062,7 +1051,66 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
               allowClear
               autoComplete="off"
               onChange={() => setAccountPick('__custom__')}
+              onBlur={e => {
+                const env = (form.getFieldValue('env') || 'test') as LoginEnv;
+                void loadRemoteApplies(env, e.target.value);
+              }}
             />
+          </Form.Item>
+          <Form.Item
+            name="applyNo"
+            label="办件编码"
+            rules={[{ required: true, whitespace: true, message: '请输入办件编码' }]}
+          >
+            <AutoComplete
+              popupMatchSelectWidth={380}
+              onFocus={() => {
+                const env = (form.getFieldValue('env') || 'test') as LoginEnv;
+                const uid = String(form.getFieldValue('userId') || '');
+                void loadRemoteApplies(env, uid);
+              }}
+              onSelect={value => {
+                const selectedApplyNo = String(value || '').trim();
+                const env = (form.getFieldValue('env') || 'test') as LoginEnv;
+                const uid = String(form.getFieldValue('userId') || '').trim();
+                if (selectedApplyNo && uid) {
+                  void fetchAndAddCase({ env, userId: uid, applyNo: selectedApplyNo });
+                }
+              }}
+              filterOption={(inputValue, option) => {
+                const q = inputValue.trim().toLowerCase();
+                if (!q) return true;
+                return String(option?.value || '').toLowerCase().includes(q);
+              }}
+              options={(() => {
+                const env = (form.getFieldValue('env') || 'test') as LoginEnv;
+                const seen = new Set<string>();
+                const list: string[] = [];
+                for (const item of remoteApplies) {
+                  if (!seen.has(item.applyNo)) {
+                    seen.add(item.applyNo);
+                    list.push(item.applyNo);
+                  }
+                }
+                for (const cached of cachedHistory) {
+                  if (cached.env === env && !seen.has(cached.applyNo)) {
+                    seen.add(cached.applyNo);
+                    list.push(cached.applyNo);
+                  }
+                }
+                return list.map(code => ({
+                  key: code,
+                  value: code,
+                  label: <span className="mono">{code}</span>,
+                }));
+              })()}
+            >
+              <Input
+                placeholder={appliesBusy ? '正在获取办件列表…' : '请输入或选择办件编码'}
+                allowClear
+                autoComplete="off"
+              />
+            </AutoComplete>
           </Form.Item>
           {error && <ErrorState message={error} />}
         </Form>

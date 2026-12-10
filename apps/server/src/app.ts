@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareFetchInput, birthMockCompleteInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, codeInput } from '@zhiban/contracts';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareAppliesInput, birthCompareFetchInput, birthMockCompleteInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, codeInput } from '@zhiban/contracts';
 import { encryptText, decryptText, smartDecryptText, DEFAULT_SM4_IV } from './crypto-engine.ts';
 import { listSkills, resolveSceneSkills, createSkill, saveSkill, removeSkill, testAiModel, analyzeFullCaseDiff } from './ai.ts';
 import { AppError, publicError } from './errors.ts';
@@ -111,6 +111,10 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.post('/api/birth/person', async c => { const body = await input(c.req, personQueryInput); return c.json(ok(await service.personBasic(body, c.req.raw.signal))); });
   app.post('/api/birth/marriage', async c => { const body = await input(c.req, marriageQueryInput); return c.json(ok(await service.marriageVerify(body, c.req.raw.signal))); });
   app.post('/api/birth/delivery', async c => { const body = await input(c.req, deliveryQueryInput); return c.json(ok(await service.deliveryQuery(body, c.req.raw.signal))); });
+  app.post('/api/birth/compare-applies', async c => {
+    const body = await input(c.req, birthCompareAppliesInput);
+    return c.json(ok(await service.birthCompareApplies(body, c.req.raw.signal)));
+  });
   app.post('/api/birth/compare-case', async c => {
     const body = await input(c.req, birthCompareFetchInput);
     if (!body.forceRefresh) {
