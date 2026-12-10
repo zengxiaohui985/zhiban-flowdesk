@@ -157,7 +157,7 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
                 onChange={value => { setSelectedUrlId(value || ''); setResult(null); }}
                 options={envUrls.map(item => ({
                   value: item.id,
-                  label: `${item.name} · ${item.url}`,
+                  label: item.name,
                   searchText: `${item.name} ${item.url}`,
                 }))}
               />
@@ -559,9 +559,12 @@ export function LoginUrlsPage({ urls = [], update }: { urls?: LoginUrl[]; update
             },
             {
               title: '操作',
-              width: 140,
+              width: 190,
               render: (_, row) => (
                 <Space>
+                  <Button type="link" size="small" onClick={() => window.open(row.url, '_blank', 'noopener,noreferrer')}>
+                    访问
+                  </Button>
                   <Button type="link" size="small" onClick={() => open(row)}>
                     编辑
                   </Button>
