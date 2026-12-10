@@ -18,31 +18,31 @@ import { ErrorState, Section } from './components.tsx';
 
 const featureExtraCredFields: Record<BirthFeatureId, readonly [string, string, string][]> = {
   hukou: [
-    ['appkey', '业务 appkey（可选，与 appSecret 配合自动算 SHA1 签名）', '请填写 household.params.appkey'],
-    ['appSecret', '业务 appSecret（可选，填写后自动生成 timestamp 与 SHA1 signature）', '请填写 household.params.appSecret'],
-    ['serviceCode', '业务 serviceCode（可选）', '请填写 household.params.serviceCode'],
+    ['appkey', 'appkey', 'household.params.appkey（可选）'],
+    ['appSecret', 'appSecret', 'household.params.appSecret（可选）'],
+    ['serviceCode', 'serviceCode', 'household.params.serviceCode（可选）'],
   ],
   person: [],
   marriage: [
-    ['appkey', '婚姻业务 appkey（marriage.wed.appkey）', '请填写 wed.appkey'],
-    ['serviceCode', '婚姻业务 serviceCode（marriage.wed.servicecode）', '请填写 wed.servicecode'],
-    ['appSecret', '婚姻签名密钥 appSecret（marriage.wed.appsec，SHA1）', '请填写 wed.appsec'],
-    ['encSecret', '证件号 SM4 加密密钥（marriage.wed.encSecret，16 字节）', '请填写 16 字节 SM4 密钥'],
+    ['appkey', 'appkey', 'marriage.wed.appkey'],
+    ['serviceCode', 'serviceCode', 'marriage.wed.servicecode'],
+    ['appSecret', 'appSecret', 'marriage.wed.appsec'],
+    ['encSecret', 'encSecret', '16 字节 SM4 密钥（marriage.wed.encSecret）'],
   ],
   delivery: [
-    ['cxjg', '查询机构编码（cxjg / delivery.organization.code）', '请填写查询机构编码'],
-    ['cxgh', '查询工号（cxgh / delivery.operator.code）', '请填写查询工号'],
-    ['sk', '分娩签名密钥（sk / delivery.secret.key，用于 SHA256 signVerify）', '请填写分娩密钥 sk'],
+    ['cxjg', 'cxjg', '查询机构编码（delivery.organization.code）'],
+    ['cxgh', 'cxgh', '查询工号（delivery.operator.code）'],
+    ['sk', 'sk', '分娩签名密钥（delivery.secret.key）'],
   ],
 };
 
 const envLabels = { test: '测试', production: '正式', custom: '自定义' };
 const purposeFields = [
-  ['orgName', 'orgName（机构名称）'],
-  ['username', 'username（操作人）'],
-  ['itemName', 'itemName（事项名称）'],
-  ['itemCode', 'itemCode（事项编码）'],
-  ['businessCode', 'businessCode（业务编码）'],
+  ['orgName', 'orgName', '机构名称，默认空'],
+  ['username', 'username', '操作人，默认空'],
+  ['itemName', 'itemName', '事项名称，默认空'],
+  ['itemCode', 'itemCode', '事项编码，默认空'],
+  ['businessCode', 'businessCode', '业务编码，默认空'],
 ] as const;
 
 type Change = (settings: ConnectionSettings) => void;
@@ -86,7 +86,7 @@ export function ConnectionToolbar({ system, settings, change }: { system: Connec
               placeholder="请选择环境"
               options={enabledProfiles.map(profile => ({
                 value: profile.id,
-                label: `${profile.name}（${profile.baseUrl}）`,
+                label: profile.name,
               }))}
               onChange={value => void switchEnv(value)}
             />
@@ -400,12 +400,12 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
   const creds =
     currentSystem === 'cases'
       ? [
-          ['clientId', 'clientId（办件应用标识）'],
-          ['clientSecret', 'clientSecret（办件密钥）'],
+          ['clientId', 'clientId', '办件应用标识'],
+          ['clientSecret', 'clientSecret', '办件密钥'],
         ]
       : [
-          ['account', 'account（证照登录账号）'],
-          ['password', 'password（证照登录密码）'],
+          ['account', 'account', '证照登录账号'],
+          ['password', 'password', '证照登录密码'],
         ];
 
   const editingFeatureDef = editingFeatureId ? birthFeatureDefinitions.find(item => item.id === editingFeatureId) : null;
@@ -853,11 +853,11 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
             <Input autoComplete="off" placeholder="https://服务域名:端口" />
           </Form.Item>
 
-          {creds.map(([key, label]) => (
+          {creds.map(([key, label, hint]) => (
             <Form.Item key={key} name={['credentials', key]} label={label}>
               <Input.Password
                 autoComplete="new-password"
-                placeholder={editingProfile?.credentials[key] ? '已保存在本机；留空不修改' : '请填写真实值'}
+                placeholder={editingProfile?.credentials[key] ? '已保存在本机；留空不修改' : `请输入${hint}`}
               />
             </Form.Item>
           ))}
@@ -904,9 +904,9 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                         </Form.Item>
                         <p className="configuration-note">固定用途字段（可选）：</p>
                         <div className="configuration-grid">
-                          {purposeFields.map(([key, label]) => (
+                          {purposeFields.map(([key, label, placeholder]) => (
                             <Form.Item key={key} name={['purpose', key]} label={label}>
-                              <Input autoComplete="off" placeholder="默认空" />
+                              <Input autoComplete="off" placeholder={placeholder} />
                             </Form.Item>
                           ))}
                         </div>

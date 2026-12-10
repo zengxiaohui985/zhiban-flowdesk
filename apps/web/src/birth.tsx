@@ -352,7 +352,7 @@ export function DeliveryPage({ bootstrap, onConnectionsChange }: { bootstrap: Bo
                     </div>
 
                     <section className="nested-data">
-                      <h3>分娩信息（fenmianXX）</h3>
+                      <h3>分娩信息</h3>
                       {fenmian ? (
                         <>
                           <DataGrid entries={fenmianPrimaryFields.filter(key => Object.hasOwn(fenmian, key)).map(key => [key, fenmian[key]])} />
@@ -367,7 +367,7 @@ export function DeliveryPage({ bootstrap, onConnectionsChange }: { bootstrap: Bo
 
                     <section className="nested-data">
                       <h3>
-                        新生儿信息（weichanXXs）
+                        新生儿信息
                         <span className="section-count">{newborns.length} 条</span>
                       </h3>
                       {newborns.length ? (

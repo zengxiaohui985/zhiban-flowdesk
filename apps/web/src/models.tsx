@@ -214,7 +214,7 @@ export function ModelsPage() {
               <Switch />
             </Form.Item>
           )}
-          <Form.Item name="temperature" label="温度（Temperature）" >
+          <Form.Item name="temperature" label="温度">
             <InputNumber min={0} max={2} step={0.1} style={{ width: 140 }} />
           </Form.Item>
           {formError && <ErrorState message={formError} />}

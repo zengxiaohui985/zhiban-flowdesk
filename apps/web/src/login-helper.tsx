@@ -5,9 +5,9 @@ import type { LoginAccount, LoginAccountInput, LoginEnv, LoginTokenResult, Login
 import { api, errorMessage } from './api.ts';
 import { ErrorState, Section } from './components.tsx';
 
-const userTypeLabel: Record<LoginUserType, string> = { smzy: '个人（smzy）', qykj: '法人（qykj）' };
+const userTypeLabel: Record<LoginUserType, string> = { smzy: '个人', qykj: '法人' };
 const userTypeColor: Record<LoginUserType, string> = { smzy: 'blue', qykj: 'purple' };
-const urlScopeLabel: Record<LoginUrlScope, string> = { smzy: '个人（/smzy）', qykj: '法人（/qykj）', both: '个人 / 法人' };
+const urlScopeLabel: Record<LoginUrlScope, string> = { smzy: '个人', qykj: '法人', both: '个人 / 法人' };
 const urlScopeColor: Record<LoginUrlScope, string> = { smzy: 'blue', qykj: 'purple', both: 'cyan' };
 
 async function copyText(text: string, tip: string) {
@@ -129,8 +129,8 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
                     value={customUserType}
                     onChange={value => setCustomUserType(value)}
                     options={[
-                      { value: 'smzy', label: '个人（smzy）' },
-                      { value: 'qykj', label: '法人（qykj）' },
+                      { value: 'smzy', label: '个人' },
+                      { value: 'qykj', label: '法人' },
                     ]}
                   />
                 </div>
@@ -165,7 +165,7 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
 
             <Space wrap>
               <Button type="primary" icon={<LoginOutlined aria-hidden />} loading={busy} onClick={() => void run(true)}>
-                一键登录（新标签页打开）
+                一键登录
               </Button>
               <Button icon={<KeyOutlined aria-hidden />} loading={busy} onClick={() => void run(false)}>
                 仅生成 Token
@@ -389,8 +389,8 @@ export function LoginAccountsPage({ accounts, update }: { accounts: LoginAccount
           <Form.Item label="身份类型" name="userType" rules={[{ required: true, message: '请选择身份类型' }]}>
             <Select
               options={[
-                { value: 'smzy', label: '个人（smzy）' },
-                { value: 'qykj', label: '法人（qykj）' },
+                { value: 'smzy', label: '个人' },
+                { value: 'qykj', label: '法人' },
               ]}
             />
           </Form.Item>
@@ -502,8 +502,8 @@ export function LoginUrlsPage({ urls = [], update }: { urls?: LoginUrl[]; update
               onChange={value => setScopeFilter(value)}
               options={[
                 { label: '全部事项标识', value: 'all' },
-                { label: '个人（/smzy）', value: 'smzy' },
-                { label: '法人（/qykj）', value: 'qykj' },
+                { label: '个人', value: 'smzy' },
+                { label: '法人', value: 'qykj' },
                 { label: '个人 / 法人', value: 'both' },
               ]}
             />
@@ -603,8 +603,8 @@ export function LoginUrlsPage({ urls = [], update }: { urls?: LoginUrl[]; update
           <Form.Item label="事项标识" name="userType" rules={[{ required: true, message: '请选择事项标识' }]}>
             <Segmented
               options={[
-                { label: '个人（/smzy）', value: 'smzy' },
-                { label: '法人（/qykj）', value: 'qykj' },
+                { label: '个人', value: 'smzy' },
+                { label: '法人', value: 'qykj' },
                 { label: '个人 / 法人', value: 'both' },
               ]}
             />
