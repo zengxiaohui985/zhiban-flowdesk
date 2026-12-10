@@ -1,7 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircleOutlined, PlusOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
-import { Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, message } from 'antd';
-import type { BirthCompareCaseResult, BirthMockCompleteResult, DataRecord, LoginAccount } from '@zhiban/contracts';
+import { AutoComplete, Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, message } from 'antd';
+import type { BirthCompareApplyItem, BirthCompareCaseResult, BirthMockCompleteResult, DataRecord, LoginAccount } from '@zhiban/contracts';
 import { api, errorMessage } from './api.ts';
 import { ErrorState, Section } from './components.tsx';
 import { ITEM_NAME_MAP } from './birth-compare-fields.ts';
@@ -39,17 +39,62 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
   const [doneResults, setDoneResults] = useState<Record<string, BirthMockCompleteResult>>({});
   const [form] = Form.useForm<{ applyNo: string; userId: string }>();
   const pending = useRef<AbortController | null>(null);
+  const [cachedHistory, setCachedHistory] = useState<BirthCompareCaseResult[]>([]);
+  const [remoteApplies, setRemoteApplies] = useState<BirthCompareApplyItem[]>([]);
+  const [appliesBusy, setAppliesBusy] = useState(false);
+  const appliesPending = useRef<AbortController | null>(null);
+  const lastAppliesUserId = useRef('');
+
+  async function loadCachedHistory() {
+    try {
+      setCachedHistory(await api<BirthCompareCaseResult[]>('/birth/compare-cache'));
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    void loadCachedHistory();
+    return () => appliesPending.current?.abort();
+  }, []);
+
+  async function loadRemoteApplies(userId: string, force = false) {
+    const trimmedUserId = userId.trim();
+    if (!trimmedUserId) {
+      setRemoteApplies([]);
+      lastAppliesUserId.current = '';
+      return;
+    }
+    if (!force && lastAppliesUserId.current === trimmedUserId) return;
+    lastAppliesUserId.current = trimmedUserId;
+    appliesPending.current?.abort();
+    const controller = new AbortController();
+    appliesPending.current = controller;
+    setAppliesBusy(true);
+    try {
+      const list = await api<BirthCompareApplyItem[]>('/birth/compare-applies', { env: 'test', userId: trimmedUserId }, { signal: controller.signal });
+      if (!controller.signal.aborted) setRemoteApplies(list);
+    } catch {
+      if (!controller.signal.aborted) setRemoteApplies([]);
+    } finally {
+      if (!controller.signal.aborted) setAppliesBusy(false);
+    }
+  }
 
   function openModal() {
     setFetchError('');
     const defaultAcc = accounts[0];
-    setAccountPick(defaultAcc ? defaultAcc.id : '__custom__');
+    const targetUserId = loaded?.userId || defaultAcc?.userId || '';
+    const matchedAcc = accounts.find(a => a.userId === targetUserId);
+    setAccountPick(matchedAcc ? matchedAcc.id : '__custom__');
     form.resetFields();
     form.setFieldsValue({
       applyNo: loaded?.applyNo || '',
-      userId: loaded?.userId || defaultAcc?.userId || '',
+      userId: targetUserId,
     });
     setModalOpen(true);
+    if (targetUserId) void loadRemoteApplies(targetUserId, true);
+    else setRemoteApplies([]);
   }
 
   async function fetchCase(applyNo: string, userId: string, isRefresh = false) {
@@ -69,6 +114,7 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
       setLoaded(res);
       if (!isRefresh) setDoneResults({});
       setModalOpen(false);
+      void loadCachedHistory();
     } catch (err) {
       if (controller.signal.aborted) return;
       const msg = errorMessage(err);
@@ -337,13 +383,6 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
           <Form.Item label="执行环境">
             <Tag color="blue">测试环境</Tag>
           </Form.Item>
-          <Form.Item
-            name="applyNo"
-            label="办件编码"
-            rules={[{ required: true, whitespace: true, message: '请填写办件编码' }]}
-          >
-            <Input placeholder="请输入办件编码" allowClear autoComplete="off" />
-          </Form.Item>
           {accounts.length > 0 && (
             <Form.Item label="快捷选择常用账号">
               <Select
@@ -354,9 +393,14 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
                   setAccountPick(value);
                   if (value === '__custom__') {
                     form.setFieldValue('userId', '');
+                    setRemoteApplies([]);
+                    lastAppliesUserId.current = '';
                   } else {
                     const acc = accounts.find(a => a.id === value);
-                    if (acc) form.setFieldValue('userId', acc.userId);
+                    if (acc) {
+                      form.setFieldValue('userId', acc.userId);
+                      void loadRemoteApplies(acc.userId, true);
+                    }
                   }
                 }}
                 options={[
@@ -380,7 +424,57 @@ export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
               allowClear
               autoComplete="off"
               onChange={() => setAccountPick('__custom__')}
+              onBlur={e => void loadRemoteApplies(e.target.value)}
             />
+          </Form.Item>
+          <Form.Item
+            name="applyNo"
+            label="办件编码"
+            rules={[{ required: true, whitespace: true, message: '请填写办件编码' }]}
+          >
+            <AutoComplete
+              popupMatchSelectWidth={380}
+              onFocus={() => void loadRemoteApplies(String(form.getFieldValue('userId') || ''))}
+              onSelect={value => {
+                const selectedApplyNo = String(value || '').trim();
+                const uid = String(form.getFieldValue('userId') || '').trim();
+                if (selectedApplyNo && uid) {
+                  void fetchCase(selectedApplyNo, uid, false);
+                }
+              }}
+              filterOption={(inputValue, option) => {
+                const q = inputValue.trim().toLowerCase();
+                if (!q) return true;
+                return String(option?.value || '').toLowerCase().includes(q);
+              }}
+              options={(() => {
+                const seen = new Set<string>();
+                const list: string[] = [];
+                for (const item of remoteApplies) {
+                  if (!seen.has(item.applyNo)) {
+                    seen.add(item.applyNo);
+                    list.push(item.applyNo);
+                  }
+                }
+                for (const cached of cachedHistory) {
+                  if (cached.env === 'test' && !seen.has(cached.applyNo)) {
+                    seen.add(cached.applyNo);
+                    list.push(cached.applyNo);
+                  }
+                }
+                return list.map(code => ({
+                  key: code,
+                  value: code,
+                  label: <span className="mono">{code}</span>,
+                }));
+              })()}
+            >
+              <Input
+                placeholder={appliesBusy ? '正在获取办件列表…' : '请输入或选择办件编码'}
+                allowClear
+                autoComplete="off"
+              />
+            </AutoComplete>
           </Form.Item>
           {fetchError && <ErrorState message={fetchError} />}
         </Form>
