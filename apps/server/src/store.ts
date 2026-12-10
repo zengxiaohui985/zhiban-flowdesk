@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput } from '@zhiban/contracts';
+import type { BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind } from '@zhiban/contracts';
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -130,6 +130,70 @@ export function createStore(path: string) {
       ).run(cacheKey, result.env, result.applyNo, result.userId, result.targetOrigin, JSON.stringify(result.caseData), now);
       db.prepare('DELETE FROM birth_case_cache WHERE cache_key NOT IN (SELECT cache_key FROM birth_case_cache ORDER BY updated_at DESC, rowid DESC LIMIT 20)').run();
       return { ...result, fromCache: false, cachedAt: now };
+    },
+    listBirthCaseCache(): BirthCompareCaseResult[] {
+      const rows = db
+        .prepare('SELECT cache_key AS cacheKey, env, apply_no AS applyNo, user_id AS userId, target_origin AS targetOrigin, payload, updated_at AS updatedAt FROM birth_case_cache ORDER BY updated_at DESC, rowid DESC LIMIT 20')
+        .all() as Array<{ cacheKey: string; env: LoginEnv; applyNo: string; userId: string; targetOrigin: string; payload: string; updatedAt: number }>;
+      const items: BirthCompareCaseResult[] = [];
+      for (const row of rows) {
+        try {
+          items.push({
+            env: row.env,
+            targetOrigin: row.targetOrigin,
+            applyNo: row.applyNo,
+            userId: row.userId,
+            caseData: JSON.parse(row.payload),
+            fromCache: true,
+            cachedAt: row.updatedAt,
+          });
+        } catch {
+          db.prepare('DELETE FROM birth_case_cache WHERE cache_key=?').run(row.cacheKey);
+        }
+      }
+      return items;
+    },
+    removeBirthCaseCache(env: LoginEnv, applyNo: string, userId: string) {
+      db.prepare('DELETE FROM birth_case_cache WHERE cache_key=?').run(`${env}::${applyNo}::${userId}`);
+    },
+    clearBirthCaseCache() {
+      db.prepare('DELETE FROM birth_case_cache').run();
+    },
+    listQueryHistory(kind: QueryHistoryKind): QueryHistoryItem[] {
+      const rows = db
+        .prepare('SELECT id, kind, title, subtitle, params, created_at AS createdAt FROM query_history WHERE kind=? ORDER BY created_at DESC, rowid DESC LIMIT 20')
+        .all(kind) as Array<{ id: string; kind: QueryHistoryKind; title: string; subtitle: string; params: string; createdAt: number }>;
+      const items: QueryHistoryItem[] = [];
+      for (const row of rows) {
+        try {
+          items.push({ id: row.id, kind: row.kind, title: row.title, subtitle: row.subtitle, params: JSON.parse(row.params), createdAt: row.createdAt });
+        } catch {
+          db.prepare('DELETE FROM query_history WHERE id=?').run(row.id);
+        }
+      }
+      return items;
+    },
+    addQueryHistory(kind: QueryHistoryKind, dedupeKey: string, title: string, subtitle: string, params: Record<string, unknown>): QueryHistoryItem {
+      const id = randomUUID();
+      const createdAt = Date.now();
+      db.prepare('DELETE FROM query_history WHERE kind=? AND dedupe_key=?').run(kind, dedupeKey);
+      db.prepare('INSERT INTO query_history (id, kind, dedupe_key, title, subtitle, params, created_at) VALUES (?,?,?,?,?,?,?)').run(
+        id,
+        kind,
+        dedupeKey,
+        title.slice(0, 200),
+        subtitle.slice(0, 300),
+        JSON.stringify(params),
+        createdAt,
+      );
+      db.prepare('DELETE FROM query_history WHERE kind=? AND id NOT IN (SELECT id FROM query_history WHERE kind=? ORDER BY created_at DESC, rowid DESC LIMIT 20)').run(kind, kind);
+      return { id, kind, title: title.slice(0, 200), subtitle: subtitle.slice(0, 300), params, createdAt };
+    },
+    removeQueryHistory(id: string) {
+      db.prepare('DELETE FROM query_history WHERE id=?').run(id);
+    },
+    clearQueryHistory(kind: QueryHistoryKind) {
+      db.prepare('DELETE FROM query_history WHERE kind=?').run(kind);
     },
     close() { db.close(); },
   };

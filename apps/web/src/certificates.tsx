@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { SearchOutlined, ZoomInOutlined } from '@ant-design/icons';
-import { Button, Collapse, Form, Input, Select, Space, Spin, Table, Tabs, Tag } from 'antd';
-import type { Bootstrap, Certificate, CertInput, CertResult, DataRecord, ConnectionSettings } from '@zhiban/contracts';
+import { Button, Collapse, Form, Select, Space, Spin, Table, Tabs, Tag } from 'antd';
+import type { Bootstrap, Certificate, CertInput, CertResult, DataRecord, QueryHistoryItem, ConnectionSettings } from '@zhiban/contracts';
 import { ConnectionToolbar } from './connections.tsx';
 import { api, ApiError, binary, errorMessage } from './api.ts';
-import { DataGrid, DataView, ErrorState, FilePreview, InitialState, OriginalView, Section, shown } from './components.tsx';
+import { DataGrid, DataView, ErrorState, FilePreview, HistoryInput, InitialState, OriginalView, Section, shown } from './components.tsx';
 type Loaded<T> = { status: 'loading' } | { status: 'ready'; data: T } | { status: 'error'; message: string; code?: string };
 type CertificateResources = { original?: Loaded<DataRecord>; thumbnail?: Loaded<{ blob: Blob; url: string }> };
 export function CertificatePage({ bootstrap, onConnectionsChange }: { bootstrap: Bootstrap; onConnectionsChange?: (settings: ConnectionSettings) => void }) {
   const [form] = Form.useForm<CertInput>();
   const [result, setResult] = useState<CertResult | null>(null), [selected, setSelected] = useState(''), [resources, setResources] = useState<Record<string, CertificateResources>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [preview, setPreview] = useState<{ blob: Blob; name: string } | null>(null);
+  const [history, setHistory] = useState<QueryHistoryItem[]>([]);
   const queryPending = useRef<AbortController | null>(null), resourcePending = useRef<AbortController | null>(null), urls = useRef(new Set<string>());
+  async function loadHistory() {
+    try { setHistory(await api<QueryHistoryItem[]>('/query-history/cert')); } catch { /* ignore */ }
+  }
+  useEffect(() => { void loadHistory(); }, []);
   const title = (record: Certificate) => bootstrap.codes.find(type => type.code === record.catMainCode)?.name || `未维护类型 · ${record.catMainCode}`;
   const cleanup = () => { for (const url of urls.current) URL.revokeObjectURL(url); urls.current.clear(); };
   useEffect(() => () => { queryPending.current?.abort(); resourcePending.current?.abort(); cleanup(); }, []);
@@ -19,7 +24,7 @@ export function CertificatePage({ bootstrap, onConnectionsChange }: { bootstrap:
   useEffect(() => { clear(); }, [bootstrap.connections?.revision]);
   async function search(input: CertInput) {
     clear(); const controller = new AbortController(); queryPending.current = controller; setBusy(true);
-    try { const value = await api<CertResult>('/certificates/query', input, { signal: controller.signal }); if (!controller.signal.aborted) { setResult(value); setSelected(value.certificates[0]?.certUuid || ''); } }
+    try { const value = await api<CertResult>('/certificates/query', input, { signal: controller.signal }); if (!controller.signal.aborted) { setResult(value); setSelected(value.certificates[0]?.certUuid || ''); void loadHistory(); } }
     catch (error) { if (!controller.signal.aborted) setError(errorMessage(error)); }
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
@@ -50,7 +55,24 @@ export function CertificatePage({ bootstrap, onConnectionsChange }: { bootstrap:
     <ConnectionToolbar system="certificates" settings={bootstrap.connections} change={onConnectionsChange} />
     <div className="query-card"><Form form={form} layout="vertical" onFinish={search} onValuesChange={clear} initialValues={{ holderKind: 'person', holderCode: bootstrap.defaults.holderCode, catMainCode: bootstrap.codes.some(type => type.code === bootstrap.defaults.catMainCode) ? bootstrap.defaults.catMainCode : undefined }}>
       <Form.Item name="holderKind" label="主体类型" className="type-field"><Select options={[{ value: 'person', label: '个人' }, { value: 'organization', label: '企业' }]} /></Form.Item>
-      <Form.Item name="holderCode" label="身份证号 / 统一社会信用代码" rules={[{ required: true, whitespace: true, message: '请输入身份证号或统一社会信用代码' }]}><Input allowClear autoComplete="off" placeholder="请输入身份证号或统一社会信用代码" /></Form.Item>
+      <Form.Item name="holderCode" label="身份证号 / 统一社会信用代码" rules={[{ required: true, whitespace: true, message: '请输入身份证号或统一社会信用代码' }]}>
+        <HistoryInput
+          placeholder="请输入身份证号或统一社会信用代码"
+          items={history}
+          onPick={item => {
+            const next: CertInput = {
+              holderKind: item.params.holderKind === 'organization' ? 'organization' : 'person',
+              holderCode: typeof item.params.holderCode === 'string' ? item.params.holderCode : item.title,
+              catMainCode: typeof item.params.catMainCode === 'string' ? item.params.catMainCode : undefined,
+            };
+            form.setFieldsValue(next);
+            void search(next);
+          }}
+          onRemove={id => {
+            void api('/query-history/cert/' + id, undefined, { method: 'DELETE' }).then(() => setHistory(old => old.filter(h => h.id !== id))).catch(() => {});
+          }}
+        />
+      </Form.Item>
       <Form.Item name="catMainCode" label="证照类型" className="category-field"><Select placeholder="全部证照" allowClear options={bootstrap.codes.filter(type => type.code).map(type => ({ value: type.code!, label: type.name }))} /></Form.Item>
       <Form.Item><Button type="primary" htmlType="submit" icon={<SearchOutlined aria-hidden />} loading={busy}>查询</Button>{busy && <Button type="text" onClick={clear}>取消</Button>}</Form.Item>
     </Form></div>

@@ -57,11 +57,56 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.put('/api/connections/gateway', async c => c.json(ok(configs().saveGateway(await input(c.req, wandaGatewayInputSchema)))));
   app.put('/api/connections/gateway-features/:id', async c => c.json(ok(configs().saveGatewayFeature(c.req.param('id'), await input(c.req, gatewayFeatureInputSchema)))));
   app.put('/api/connections/gateway-features/:id/env', async c => { const body = await input(c.req, gatewayFeatureEnvSwitchSchema); return c.json(ok(configs().setGatewayFeatureEnv(c.req.param('id'), body.env))); });
-  app.post('/api/cases/query', async c => { const body = await input(c.req, caseQueryInput); return c.json(ok(await service.caseQuery(body.applyNo, c.req.raw.signal))); });
+  app.post('/api/cases/query', async c => {
+    const body = await input(c.req, caseQueryInput);
+    const res = await service.caseQuery(body.applyNo, c.req.raw.signal);
+    if (res.records.status === 'ready' && res.records.data.length > 0) {
+      const main = res.records.data.find(r => r.applyNo === body.applyNo) || res.records.data[0];
+      const parts = [main.itemName, typeof main.targetName === 'string' ? main.targetName : '', typeof (main.displayStatus || main.status) === 'string' ? String(main.displayStatus || main.status) : ''].filter(Boolean);
+      store.addQueryHistory('case', body.applyNo, body.applyNo, parts.join(' · '), { applyNo: body.applyNo });
+    }
+    return c.json(ok(res));
+  });
   app.post('/api/cases/base', async c => { const body = await input(c.req, caseQueryInput); return c.json(ok(await service.caseRecords(body.applyNo, c.req.raw.signal))); });
   app.post('/api/cases/materials', async c => { const body = await input(c.req, caseQueryInput); return c.json(ok(await service.caseMaterials(body.applyNo, c.req.raw.signal))); });
-  app.post('/api/cases/book', async c => { const body = await input(c.req, bookQueryInput); return c.json(ok(await service.book(body, c.req.raw.signal))); });
-  app.post('/api/certificates/query', async c => { const body = await input(c.req, certQueryInput); return c.json(ok(await service.certificates(body, c.req.raw.signal))); });
+  app.post('/api/cases/book', async c => {
+    const body = await input(c.req, bookQueryInput);
+    const res = await service.book(body, c.req.raw.signal);
+    const firstName = res.apply.find(r => typeof r.targetName === 'string' && r.targetName)?.targetName;
+    const subtitle = [typeof firstName === 'string' ? firstName : '', `共 ${res.totalCount} 条办件`].filter(Boolean).join(' · ');
+    store.addQueryHistory('book', body.targetNo, body.targetNo, subtitle, { targetNo: body.targetNo, pageSize: body.pageSize });
+    return c.json(ok(res));
+  });
+  app.post('/api/certificates/query', async c => {
+    const body = await input(c.req, certQueryInput);
+    const res = await service.certificates(body, c.req.raw.signal);
+    const catName = body.catMainCode ? (store.list().find(item => item.code === body.catMainCode)?.name || body.catMainCode) : '全部证照';
+    const subtitle = `${body.holderKind === 'organization' ? '企业' : '个人'} · ${catName} · ${res.certificates.length} 份`;
+    store.addQueryHistory('cert', `${body.holderKind}::${body.holderCode}::${body.catMainCode || ''}`, body.holderCode, subtitle, {
+      holderKind: body.holderKind,
+      holderCode: body.holderCode,
+      ...(body.catMainCode ? { catMainCode: body.catMainCode } : {}),
+    });
+    return c.json(ok(res));
+  });
+  const historyKindSchema = z.enum(['case', 'book', 'cert']);
+  app.get('/api/query-history/:kind', c => {
+    const parsed = historyKindSchema.safeParse(c.req.param('kind'));
+    if (!parsed.success) throw new AppError('INVALID_INPUT', '不支持的历史类型', 400);
+    return c.json(ok(store.listQueryHistory(parsed.data)));
+  });
+  app.delete('/api/query-history/:kind/:id', c => {
+    const parsed = historyKindSchema.safeParse(c.req.param('kind'));
+    if (!parsed.success) throw new AppError('INVALID_INPUT', '不支持的历史类型', 400);
+    store.removeQueryHistory(c.req.param('id'));
+    return c.json(ok(null));
+  });
+  app.delete('/api/query-history/:kind', c => {
+    const parsed = historyKindSchema.safeParse(c.req.param('kind'));
+    if (!parsed.success) throw new AppError('INVALID_INPUT', '不支持的历史类型', 400);
+    store.clearQueryHistory(parsed.data);
+    return c.json(ok(null));
+  });
   app.post('/api/certificates/original', async c => { const body = await input(c.req, certResourceInput); return c.json(ok(await service.original(body.queryId, body.certUuid, c.req.raw.signal))); });
   app.post('/api/birth/hukou', async c => { const body = await input(c.req, hukouQueryInput); return c.json(ok(await service.hukouVerify(body, c.req.raw.signal))); });
   app.post('/api/birth/person', async c => { const body = await input(c.req, personQueryInput); return c.json(ok(await service.personBasic(body, c.req.raw.signal))); });
@@ -78,6 +123,18 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     }
     const fresh = await service.birthCompareCase(body, c.req.raw.signal);
     return c.json(ok(store.saveBirthCaseCache(fresh)));
+  });
+  app.get('/api/birth/compare-cache', c => c.json(ok(store.listBirthCaseCache())));
+  app.delete('/api/birth/compare-cache', c => {
+    const env = c.req.query('env');
+    const applyNo = c.req.query('applyNo');
+    const userId = c.req.query('userId');
+    if ((env === 'test' || env === 'production') && applyNo && userId) {
+      store.removeBirthCaseCache(env, applyNo, userId);
+    } else {
+      store.clearBirthCaseCache();
+    }
+    return c.json(ok(null));
   });
   app.post('/api/birth/mock-complete', async c => { const body = await input(c.req, birthMockCompleteInput); return c.json(ok(await service.birthMockComplete(body, c.req.raw.signal))); });
   app.post('/api/login-helper/token', async c => { const body = await input(c.req, loginTokenInput); return c.json(ok(await service.loginToken(body, c.req.raw.signal))); });

@@ -188,6 +188,15 @@ export type CryptoActionInput = z.infer<typeof cryptoActionInput>;
 export type CryptoSmartInput = z.infer<typeof cryptoSmartInput>;
 export type CryptoKeyInput = z.infer<typeof cryptoKeyInput>;
 export type CryptoKeyItem = { id: string; name: string; algorithm: CryptoAlgorithm; mode: CryptoMode; encoding: CryptoEncoding; keyValue: string; iv: string };
+export type QueryHistoryKind = 'case' | 'book' | 'cert';
+export type QueryHistoryItem = {
+  id: string;
+  kind: QueryHistoryKind;
+  title: string;
+  subtitle: string;
+  params: Record<string, unknown>;
+  createdAt: number;
+};
 export type CryptoHistoryItem = { id: string; action: 'encrypt' | 'decrypt' | 'smart'; algorithm: string; mode: string; encoding: string; input: string; output: string; keyValue: string; iv: string; createdAt: number };
 export type CryptoSmartHit = { value: string; index: number; algorithm: string; plaintext: string };
 export type CryptoSmartResult = { hits: CryptoSmartHit[]; restored: string; scanned: number; truncated: boolean };

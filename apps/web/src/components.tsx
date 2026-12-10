@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Collapse, Empty, Modal, Space, Table, Tabs, message } from 'antd';
+import { DeleteOutlined } from '@ant-design/icons';
+import { Alert, AutoComplete, Button, Card, Collapse, Empty, Input, Modal, Space, Table, Tabs, message } from 'antd';
 import type { ReactNode } from 'react';
-import type { DataRecord } from '@zhiban/contracts';
+import type { DataRecord, QueryHistoryItem } from '@zhiban/contracts';
 import { labels } from './labels.ts';
 import { saveFile } from './api.ts';
 export const labelOf = (key: string) => labels[key] || key;
@@ -115,6 +116,75 @@ export function ApplicationData({ value }: { value: unknown }) {
   items.push({ key: 'other', label: '其他字段', children: <DataView value={Object.fromEntries(entries.filter(([key]) => !used.has(key)))} />, disabled: false });
   return <Tabs items={items} />;
 }
+function formatShortTime(ts: number): string {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function HistoryInput({
+  value,
+  onChange,
+  placeholder,
+  items,
+  onPick,
+  onRemove,
+}: {
+  value?: string;
+  onChange?: (val: string) => void;
+  placeholder: string;
+  items: QueryHistoryItem[];
+  onPick: (item: QueryHistoryItem) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <AutoComplete
+      value={value}
+      onChange={val => onChange?.(val)}
+      onSelect={(_, option) => {
+        const hit = (option as { historyItem?: QueryHistoryItem }).historyItem;
+        if (hit) onPick(hit);
+      }}
+      popupMatchSelectWidth={460}
+      filterOption={(inputValue, option) => {
+        const q = inputValue.trim().toLowerCase();
+        if (!q) return true;
+        const text = ((option as { searchText?: string }).searchText || '').toLowerCase();
+        return text.includes(q);
+      }}
+      options={items.map(item => ({
+        key: item.id,
+        value: item.title,
+        searchText: `${item.title} ${item.subtitle}`,
+        historyItem: item,
+        label: (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
+            <span className="mono" style={{ fontWeight: 500, flexShrink: 0 }}>{item.title}</span>
+            <span className="muted" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {item.subtitle}
+            </span>
+            <span className="muted" style={{ flexShrink: 0, fontSize: 11 }}>{formatShortTime(item.createdAt)}</span>
+            <Button
+              type="text"
+              size="small"
+              danger
+              icon={<DeleteOutlined aria-hidden />}
+              aria-label="删除历史"
+              onMouseDown={e => e.preventDefault()}
+              onClick={e => {
+                e.stopPropagation();
+                onRemove(item.id);
+              }}
+            />
+          </div>
+        ),
+      }))}
+    >
+      <Input placeholder={placeholder} autoComplete="off" allowClear />
+    </AutoComplete>
+  );
+}
+
 export function FilePreview({ file, close }: { file: { blob: Blob; name: string } | null; close: () => void }) {
   const url = useMemo(() => file ? URL.createObjectURL(file.blob) : undefined, [file]);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);

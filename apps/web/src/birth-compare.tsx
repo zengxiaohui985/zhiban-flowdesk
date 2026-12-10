@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftOutlined, DeleteOutlined, DiffOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
-import { Alert, Badge, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Spin, Table, Tabs, Tag } from 'antd';
+import { Alert, AutoComplete, Badge, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Spin, Table, Tabs, Tag } from 'antd';
 import { prefilterDiffField, type AiCompareFullResult, type AiCompareItemResult, type BirthCompareCaseResult, type DataRecord, type LoginAccount, type LoginEnv } from '@zhiban/contracts';
 import { api, errorMessage } from './api.ts';
 import { ErrorState, Section } from './components.tsx';
@@ -343,6 +343,40 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
   }
 
   const [refreshingId, setRefreshingId] = useState('');
+  const [cachedHistory, setCachedHistory] = useState<BirthCompareCaseResult[]>([]);
+
+  async function loadCachedHistory() {
+    try {
+      setCachedHistory(await api<BirthCompareCaseResult[]>('/birth/compare-cache'));
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    void loadCachedHistory();
+  }, []);
+
+  function pickCachedCase(cached: BirthCompareCaseResult) {
+    const existing = cases.find(c => c.env === cached.env && c.applyNo === cached.applyNo && c.userId === cached.userId);
+    if (!existing) {
+      const item: LoadedCase = { ...cached, localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` };
+      setCases(old => {
+        const next = old.length < 2 ? [...old, item] : [old[0], item];
+        if (!leftId || old.length === 0) setLeftId(item.localId);
+        else setRightId(item.localId);
+        return next;
+      });
+    }
+    setModalOpen(false);
+  }
+
+  function removeCachedCase(cached: BirthCompareCaseResult) {
+    const qs = new URLSearchParams({ env: cached.env, applyNo: cached.applyNo, userId: cached.userId }).toString();
+    void api('/birth/compare-cache?' + qs, undefined, { method: 'DELETE' })
+      .then(() => setCachedHistory(old => old.filter(c => !(c.env === cached.env && c.applyNo === cached.applyNo && c.userId === cached.userId))))
+      .catch(() => {});
+  }
 
   async function refreshCase(item: LoadedCase) {
     setRefreshingId(item.localId);
@@ -354,6 +388,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
         forceRefresh: true,
       });
       setCases(old => old.map(c => (c.localId === item.localId ? { ...res, localId: item.localId } : c)));
+      void loadCachedHistory();
     } catch {
       // keep existing card data on error
     } finally {
@@ -379,6 +414,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
         return next;
       });
       setModalOpen(false);
+      void loadCachedHistory();
     } catch (err) {
       if (err && typeof err === 'object' && 'errorFields' in err) return;
       setError(errorMessage(err));
@@ -952,7 +988,62 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
             label="办件编码"
             rules={[{ required: true, whitespace: true, message: '请输入办件编码' }]}
           >
-            <Input placeholder="请输入办件编码" allowClear autoComplete="off" />
+            <AutoComplete
+              popupMatchSelectWidth={460}
+              onSelect={(_, option) => {
+                const hit = (option as { cachedItem?: BirthCompareCaseResult }).cachedItem;
+                if (hit) pickCachedCase(hit);
+              }}
+              filterOption={(inputValue, option) => {
+                const q = inputValue.trim().toLowerCase();
+                if (!q) return true;
+                const text = ((option as { searchText?: string }).searchText || '').toLowerCase();
+                return text.includes(q);
+              }}
+              options={cachedHistory.map(cached => {
+                const main = getMain(cached.caseData);
+                const sub = `婴儿：${displayVal(main.babyName)} · 母亲：${displayVal(main.motherName)}`;
+                const cachedTime = cached.cachedAt
+                  ? (() => {
+                      const d = new Date(cached.cachedAt);
+                      const pad = (n: number) => String(n).padStart(2, '0');
+                      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                    })()
+                  : '';
+                return {
+                  key: `${cached.env}::${cached.applyNo}::${cached.userId}`,
+                  value: cached.applyNo,
+                  searchText: `${cached.applyNo} ${displayVal(main.babyName)} ${displayVal(main.motherName)}`,
+                  cachedItem: cached,
+                  label: (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
+                      <Tag bordered={false} color={cached.env === 'production' ? 'green' : 'blue'} style={{ margin: 0 }}>
+                        {cached.env === 'production' ? '正式' : '测试'}
+                      </Tag>
+                      <span className="mono" style={{ fontWeight: 500, flexShrink: 0 }}>{cached.applyNo}</span>
+                      <span className="muted" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {sub}
+                      </span>
+                      {cachedTime && <span className="muted" style={{ flexShrink: 0, fontSize: 11 }}>{cachedTime}</span>}
+                      <Button
+                        type="text"
+                        size="small"
+                        danger
+                        icon={<DeleteOutlined aria-hidden />}
+                        aria-label="删除缓存"
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={e => {
+                          e.stopPropagation();
+                          removeCachedCase(cached);
+                        }}
+                      />
+                    </div>
+                  ),
+                };
+              })}
+            >
+              <Input placeholder="请输入办件编码，或点击选择历史记录" allowClear autoComplete="off" />
+            </AutoComplete>
           </Form.Item>
           {accounts.length > 0 && (
             <Form.Item label="快捷选择常用账号">

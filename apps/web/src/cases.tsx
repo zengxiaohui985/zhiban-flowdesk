@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftOutlined, CopyOutlined, DownloadOutlined, EyeOutlined, SearchOutlined } from '@ant-design/icons';
 import { Button, Checkbox, Form, Input, Select, Space, Spin, Table, Tag, message } from 'antd';
-import type { Bootstrap, BookData, BookInput, CaseRecord, CaseResult, Material, Resource, ConnectionSettings } from '@zhiban/contracts';
+import type { Bootstrap, BookData, BookInput, CaseRecord, CaseResult, Material, QueryHistoryItem, Resource, ConnectionSettings } from '@zhiban/contracts';
 import { ConnectionToolbar } from './connections.tsx';
 import { api, binary, errorMessage, saveFile } from './api.ts';
-import { DataGrid, ErrorState, FieldValue, FilePreview, InitialState, Section, shown } from './components.tsx';
+import { DataGrid, ErrorState, FieldValue, FilePreview, HistoryInput, InitialState, Section, shown } from './components.tsx';
 
 const CASE_INFO_FIELDS = [
   'applyNo',
@@ -125,6 +125,19 @@ export function CasePage({ bootstrap, applyNo, back, onConnectionsChange }: { bo
   const [preview, setPreview] = useState<{ blob: Blob; name: string } | null>(null);
   const [materialCache, setMaterialCache] = useState<Record<string, Resource<Material[]>>>({});
   const [materialsBusy, setMaterialsBusy] = useState(false);
+  const [history, setHistory] = useState<QueryHistoryItem[]>([]);
+
+  async function loadHistory() {
+    try {
+      setHistory(await api<QueryHistoryItem[]>('/query-history/case'));
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    void loadHistory();
+  }, []);
   const pending = useRef<AbortController | null>(null);
   const filePending = useRef<AbortController | null>(null);
   const materialPending = useRef<AbortController | null>(null);
@@ -153,7 +166,10 @@ export function CasePage({ bootstrap, applyNo, back, onConnectionsChange }: { bo
     setMaterialsBusy(false);
     try {
       const data = await api<CaseResult>('/cases/query', { applyNo: code }, { signal: controller.signal });
-      if (!controller.signal.aborted) setResult(data);
+      if (!controller.signal.aborted) {
+        setResult(data);
+        void loadHistory();
+      }
     } catch (err) {
       if (!controller.signal.aborted) setError(errorMessage(err));
     } finally {
@@ -291,7 +307,17 @@ export function CasePage({ bootstrap, applyNo, back, onConnectionsChange }: { bo
           initialValues={{ applyNo: applyNo || bootstrap.defaults.applyNo }}
         >
           <Form.Item label="办件编码" name="applyNo" rules={[{ required: true, whitespace: true, message: '请输入办件编码' }]}>
-            <Input placeholder="请输入办件编码" autoComplete="off" allowClear />
+            <HistoryInput
+              placeholder="请输入办件编码"
+              items={history}
+              onPick={item => {
+                const code = typeof item.params.applyNo === 'string' ? item.params.applyNo : item.title;
+                jumpToApplyNo(code);
+              }}
+              onRemove={id => {
+                void api('/query-history/case/' + id, undefined, { method: 'DELETE' }).then(() => setHistory(old => old.filter(h => h.id !== id))).catch(() => {});
+              }}
+            />
           </Form.Item>
           <Form.Item>
             <Button type="primary" htmlType="submit" icon={<SearchOutlined aria-hidden />} loading={busy}>
@@ -493,7 +519,20 @@ export function BookPage({ bootstrap, onConnectionsChange }: { bootstrap: Bootst
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<string | null>(null);
+  const [history, setHistory] = useState<QueryHistoryItem[]>([]);
   const pending = useRef<AbortController | null>(null);
+
+  async function loadHistory() {
+    try {
+      setHistory(await api<QueryHistoryItem[]>('/query-history/book'));
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    void loadHistory();
+  }, []);
 
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
@@ -516,6 +555,7 @@ export function BookPage({ bootstrap, onConnectionsChange }: { bootstrap: Bootst
       if (!controller.signal.aborted) {
         setResult(value);
         setLastInput(input);
+        void loadHistory();
       }
     } catch (err) {
       if (!controller.signal.aborted) setError(errorMessage(err));
@@ -549,7 +589,19 @@ export function BookPage({ bootstrap, onConnectionsChange }: { bootstrap: Bootst
           }}
         >
           <Form.Item name="targetNo" label="身份证号 / 统一社会信用代码" rules={[{ required: true, whitespace: true, message: '请输入身份证号或统一社会信用代码' }]}>
-            <Input placeholder="请输入身份证号或统一社会信用代码" allowClear autoComplete="off" />
+            <HistoryInput
+              placeholder="请输入身份证号或统一社会信用代码"
+              items={history}
+              onPick={item => {
+                const targetNo = typeof item.params.targetNo === 'string' ? item.params.targetNo : item.title;
+                const pageSize = typeof item.params.pageSize === 'number' ? item.params.pageSize : (bootstrap.sample?.pageSize || 10);
+                form.setFieldsValue({ targetNo });
+                void search({ targetNo, pageNo: 1, pageSize });
+              }}
+              onRemove={id => {
+                void api('/query-history/book/' + id, undefined, { method: 'DELETE' }).then(() => setHistory(old => old.filter(h => h.id !== id))).catch(() => {});
+              }}
+            />
           </Form.Item>
           <Form.Item>
             <Button type="primary" htmlType="submit" icon={<SearchOutlined aria-hidden />} loading={busy}>
