@@ -9,12 +9,12 @@ const DETAIL_ADDR_RE = /(路|街|巷|弄|号|室|村|栋|幢|座|单元|楼|组|
 
 const ID_CARD_RE = /^\d{17}[\dXx]$/;
 const PHONE_RE = /^1[3-9]\d{9}$/;
-const TEL_RE = /^(\d{3,4}-?)?\d{7,8}$/;
+const TEL_RE = /^0\d{2,3}-\d{7,8}$/;
 const UUID_RE = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const URL_RE = /^https?:\/\/\S+$/i;
 const DATE_RE = /^\d{4}-\d{1,2}-\d{1,2}$/;
 const DATE_SLASH_RE = /^\d{4}\/\d{1,2}\/\d{1,2}$/;
-const DATE8_RE = /^\d{8}$/;
+const DATE8_RE = /^(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/;
 const DATETIME_RE = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:?\d{2})?$/;
 const EPOCH_MS_RE = /^1[5-9]\d{11}$/;
 const PURE_DIGITS_RE = /^\d+$/;
