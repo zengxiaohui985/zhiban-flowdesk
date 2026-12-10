@@ -1,0 +1,383 @@
+import { useMemo, useRef, useState } from 'react';
+import { CheckCircleOutlined, PlusOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
+import { Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, message } from 'antd';
+import type { BirthCompareCaseResult, BirthMockCompleteResult, DataRecord, LoginAccount } from '@zhiban/contracts';
+import { api, errorMessage } from './api.ts';
+import { ErrorState, Section } from './components.tsx';
+import { ITEM_NAME_MAP } from './birth-compare-fields.ts';
+import { normalizeItemCode } from './birth-compare.tsx';
+
+const IGNORED_ITEM_CODES = new Set(['own-use-code1', 'own-use-code2']);
+
+type BornItem = {
+  itemCode: string;
+  baseInfo?: DataRecord | null;
+};
+
+type ItemRow = {
+  key: string;
+  itemCode: string;
+  itemName: string;
+  subApplyNo: string;
+  status: string;
+};
+
+function displayVal(value: unknown): string {
+  if (value === undefined || value === null || value === '') return '—';
+  return String(value);
+}
+
+export function BirthCompletePage({ accounts }: { accounts: LoginAccount[] }) {
+  const [loaded, setLoaded] = useState<BirthCompareCaseResult | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [accountPick, setAccountPick] = useState<string>(accounts[0]?.id || '__custom__');
+  const [fetching, setFetching] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [fetchError, setFetchError] = useState('');
+  const [completingKey, setCompletingKey] = useState('');
+  const [completingAll, setCompletingAll] = useState(false);
+  const [doneResults, setDoneResults] = useState<Record<string, BirthMockCompleteResult>>({});
+  const [form] = Form.useForm<{ applyNo: string; userId: string }>();
+  const pending = useRef<AbortController | null>(null);
+
+  function openModal() {
+    setFetchError('');
+    const defaultAcc = accounts[0];
+    setAccountPick(defaultAcc ? defaultAcc.id : '__custom__');
+    form.resetFields();
+    form.setFieldsValue({
+      applyNo: loaded?.applyNo || '',
+      userId: loaded?.userId || defaultAcc?.userId || '',
+    });
+    setModalOpen(true);
+  }
+
+  async function fetchCase(applyNo: string, userId: string, isRefresh = false) {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    if (isRefresh) setRefreshing(true);
+    else setFetching(true);
+    setFetchError('');
+    try {
+      const res = await api<BirthCompareCaseResult>(
+        '/birth/compare-case',
+        { env: 'test', applyNo, userId, forceRefresh: isRefresh },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      setLoaded(res);
+      if (!isRefresh) setDoneResults({});
+      setModalOpen(false);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const msg = errorMessage(err);
+      if (isRefresh) message.error(msg);
+      else setFetchError(msg);
+    } finally {
+      if (isRefresh) setRefreshing(false);
+      else setFetching(false);
+    }
+  }
+
+  async function handleModalOk() {
+    try {
+      const values = await form.validateFields();
+      await fetchCase(values.applyNo.trim(), values.userId.trim(), false);
+    } catch (err) {
+      if (err && typeof err === 'object' && 'errorFields' in err) return;
+    }
+  }
+
+  const itemRows = useMemo<ItemRow[]>(() => {
+    if (!loaded) return [];
+    const items = Array.isArray(loaded.caseData.items) ? (loaded.caseData.items as BornItem[]) : [];
+    return items
+      .filter(item => {
+        const raw = typeof item?.itemCode === 'string' ? item.itemCode.trim() : '';
+        return Boolean(raw) && !IGNORED_ITEM_CODES.has(raw);
+      })
+      .map((item, idx) => {
+        const code = normalizeItemCode(item.itemCode.trim());
+        const base = item.baseInfo && typeof item.baseInfo === 'object' ? item.baseInfo : {};
+        return {
+          key: `${code}_${idx}`,
+          itemCode: code,
+          itemName: ITEM_NAME_MAP[code] || code,
+          subApplyNo: typeof base.subApplyNo === 'string' ? base.subApplyNo.trim() : '',
+          status: displayVal(base.status),
+        };
+      });
+  }, [loaded]);
+
+  async function handleCompleteOne(row: ItemRow) {
+    if (!row.subApplyNo) {
+      message.warning(`事项「${row.itemName}」缺少子办件号，无法办结`);
+      return;
+    }
+    setCompletingKey(row.key);
+    try {
+      const res = await api<BirthMockCompleteResult>('/birth/mock-complete', {
+        itemCode: row.itemCode,
+        itemName: row.itemName,
+        subApplyNo: row.subApplyNo,
+        status: '办结',
+      });
+      setDoneResults(old => ({ ...old, [row.key]: res }));
+      message.success(
+        `「${row.itemName}」模拟办结已触发${res.resultCertNo ? `（生成证件号：${res.resultCertNo}）` : ''}`,
+      );
+      if (loaded) await fetchCase(loaded.applyNo, loaded.userId, true);
+    } catch (err) {
+      message.error(`「${row.itemName}」办结失败：${errorMessage(err)}`);
+    } finally {
+      setCompletingKey('');
+    }
+  }
+
+  async function handleCompleteAll() {
+    const targets = itemRows.filter(r => r.subApplyNo && r.status !== '办结');
+    if (!targets.length) {
+      message.info('当前办件下没有待办结的事项');
+      return;
+    }
+    setCompletingAll(true);
+    let okCount = 0;
+    let failCount = 0;
+    for (const row of targets) {
+      setCompletingKey(row.key);
+      try {
+        const res = await api<BirthMockCompleteResult>('/birth/mock-complete', {
+          itemCode: row.itemCode,
+          itemName: row.itemName,
+          subApplyNo: row.subApplyNo,
+          status: '办结',
+        });
+        setDoneResults(old => ({ ...old, [row.key]: res }));
+        okCount++;
+      } catch (err) {
+        failCount++;
+        message.error(`「${row.itemName}」办结失败：${errorMessage(err)}`);
+      }
+    }
+    setCompletingKey('');
+    setCompletingAll(false);
+    if (okCount > 0) {
+      message.success(`一键办结完成：成功 ${okCount} 项${failCount > 0 ? `，失败 ${failCount} 项` : ''}`);
+      if (loaded) await fetchCase(loaded.applyNo, loaded.userId, true);
+    }
+  }
+
+  const mainInfo = loaded && loaded.caseData.main && typeof loaded.caseData.main === 'object' ? (loaded.caseData.main as DataRecord) : {};
+  const pendingCount = itemRows.filter(r => r.subApplyNo && r.status !== '办结').length;
+
+  return (
+    <>
+      <div className="page-title">
+        <div>
+          <h1>模拟办结</h1>
+          <p>仅限测试环境（zwdtyjschange.sh.gov.cn），拉取办件已办理事项后一键或逐项触发测试办结</p>
+        </div>
+        <Space>
+          <Tag color="blue">仅测试环境</Tag>
+          {loaded && (
+            <Button icon={<SwapOutlined aria-hidden />} onClick={openModal}>
+              切换办件
+            </Button>
+          )}
+        </Space>
+      </div>
+
+      {!loaded ? (
+        <Section title="选择测试办件">
+          <div className="compare-cards-row">
+            <button type="button" className="compare-add-card" onClick={openModal}>
+              <PlusOutlined className="compare-add-icon" />
+              <span>选择办件</span>
+              <small>输入测试环境办件编码与 userId</small>
+            </button>
+          </div>
+        </Section>
+      ) : (
+        <Section
+          title={
+            <Space wrap size={12}>
+              <span>办件编码：<strong className="mono">{loaded.applyNo}</strong></span>
+              <Tag color="blue">测试环境</Tag>
+              {loaded.fromCache && <Tag>缓存</Tag>}
+              {mainInfo.babyName ? <span className="muted">婴儿：{displayVal(mainInfo.babyName)}</span> : null}
+              {mainInfo.motherName ? <span className="muted">母亲：{displayVal(mainInfo.motherName)}</span> : null}
+              <span className="muted">共 {itemRows.length} 个事项</span>
+            </Space>
+          }
+          extra={
+            <Space>
+              <Button
+                size="small"
+                icon={<ReloadOutlined aria-hidden />}
+                loading={refreshing}
+                disabled={completingAll}
+                onClick={() => void fetchCase(loaded.applyNo, loaded.userId, true)}
+              >
+                刷新状态
+              </Button>
+              <Popconfirm
+                title={`一键模拟办结其余 ${pendingCount} 个未办结事项？`}
+                description="将依次调用测试环境模拟办结接口（申报出生登记将自动生成测试证件号）"
+                okText="确认办结"
+                cancelText="取消"
+                disabled={pendingCount === 0 || completingAll}
+                onConfirm={() => void handleCompleteAll()}
+              >
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<CheckCircleOutlined aria-hidden />}
+                  loading={completingAll}
+                  disabled={pendingCount === 0}
+                >
+                  一键全部办结{pendingCount > 0 ? `（${pendingCount}）` : ''}
+                </Button>
+              </Popconfirm>
+            </Space>
+          }
+        >
+          <Table
+            size="middle"
+            bordered
+            pagination={false}
+            rowKey="key"
+            dataSource={itemRows}
+            locale={{ emptyText: '该办件下未查询到已办理事项' }}
+            scroll={{ x: 760 }}
+            columns={[
+              {
+                title: '事项编码',
+                dataIndex: 'itemCode',
+                width: 240,
+                render: v => <span className="mono">{v}</span>,
+              },
+              {
+                title: '事项名称',
+                dataIndex: 'itemName',
+                render: (name, row) => (
+                  <div>
+                    <strong>{name}</strong>
+                    {row.itemCode === '0105105000-01-99' && (
+                      <Tag color="cyan" style={{ marginLeft: 8, fontSize: 10 }}>自动生成证件号</Tag>
+                    )}
+                    {doneResults[row.key]?.resultCertNo && (
+                      <div className="muted mono" style={{ marginTop: 2 }}>
+                        已生成证件号：{doneResults[row.key].resultCertNo}
+                      </div>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                title: '子办件号',
+                dataIndex: 'subApplyNo',
+                width: 200,
+                render: v => <span className="mono">{v || '—'}</span>,
+              },
+              {
+                title: '当前状态',
+                dataIndex: 'status',
+                width: 120,
+                render: v => (
+                  <Tag color={v === '办结' ? 'green' : v === '—' ? 'default' : 'blue'}>
+                    {v}
+                  </Tag>
+                ),
+              },
+              {
+                title: '操作',
+                width: 120,
+                align: 'center',
+                render: (_, row) => (
+                  <Button
+                    type={row.status === '办结' ? 'default' : 'primary'}
+                    size="small"
+                    loading={completingKey === row.key}
+                    disabled={!row.subApplyNo || (completingAll && completingKey !== row.key)}
+                    onClick={() => void handleCompleteOne(row)}
+                  >
+                    {row.status === '办结' ? '再次办结' : '办结'}
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        </Section>
+      )}
+
+      <Modal
+        title="获取测试办件"
+        open={modalOpen}
+        onCancel={() => {
+          pending.current?.abort();
+          setFetching(false);
+          setModalOpen(false);
+        }}
+        onOk={() => void handleModalOk()}
+        okText="获取事项列表"
+        cancelText="取消"
+        confirmLoading={fetching}
+        maskClosable={!fetching}
+        destroyOnHidden
+      >
+        <Form form={form} layout="vertical" className="code-form">
+          <Form.Item label="执行环境">
+            <Tag color="blue">测试环境（zwdtyjschange.sh.gov.cn）· 固定</Tag>
+          </Form.Item>
+          <Form.Item
+            name="applyNo"
+            label="办件编码"
+            rules={[{ required: true, whitespace: true, message: '请填写办件编码' }]}
+          >
+            <Input placeholder="例如：L000111260004T0" allowClear autoComplete="off" />
+          </Form.Item>
+          {accounts.length > 0 && (
+            <Form.Item label="快捷选择常用账号">
+              <Select
+                showSearch
+                optionFilterProp="searchText"
+                value={accountPick}
+                onChange={value => {
+                  setAccountPick(value);
+                  if (value === '__custom__') {
+                    form.setFieldValue('userId', '');
+                  } else {
+                    const acc = accounts.find(a => a.id === value);
+                    if (acc) form.setFieldValue('userId', acc.userId);
+                  }
+                }}
+                options={[
+                  { value: '__custom__', label: '自定义输入 userId', searchText: '自定义 custom' },
+                  ...accounts.map(acc => ({
+                    value: acc.id,
+                    label: `${acc.name}（${acc.userId}）`,
+                    searchText: `${acc.name} ${acc.userId}`,
+                  })),
+                ]}
+              />
+            </Form.Item>
+          )}
+          <Form.Item
+            name="userId"
+            label="用户 ID（userId）"
+            rules={[{ required: true, whitespace: true, message: '请填写 userId' }]}
+          >
+            <Input
+              placeholder="输入用于测试环境登录的 userId"
+              allowClear
+              autoComplete="off"
+              onChange={() => setAccountPick('__custom__')}
+            />
+          </Form.Item>
+          {fetchError && <ErrorState message={fetchError} />}
+        </Form>
+      </Modal>
+    </>
+  );
+}

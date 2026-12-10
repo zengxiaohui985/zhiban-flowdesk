@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginTokenInput, birthCompareFetchInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, codeInput } from '@zhiban/contracts';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginTokenInput, birthCompareFetchInput, birthMockCompleteInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, codeInput } from '@zhiban/contracts';
 import { encryptText, decryptText, smartDecryptText, DEFAULT_SM4_IV } from './crypto-engine.ts';
 import { listSkills, resolveSceneSkills, createSkill, saveSkill, removeSkill, testAiModel, analyzeFullCaseDiff } from './ai.ts';
 import { AppError, publicError } from './errors.ts';
@@ -67,7 +67,19 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.post('/api/birth/person', async c => { const body = await input(c.req, personQueryInput); return c.json(ok(await service.personBasic(body, c.req.raw.signal))); });
   app.post('/api/birth/marriage', async c => { const body = await input(c.req, marriageQueryInput); return c.json(ok(await service.marriageVerify(body, c.req.raw.signal))); });
   app.post('/api/birth/delivery', async c => { const body = await input(c.req, deliveryQueryInput); return c.json(ok(await service.deliveryQuery(body, c.req.raw.signal))); });
-  app.post('/api/birth/compare-case', async c => { const body = await input(c.req, birthCompareFetchInput); return c.json(ok(await service.birthCompareCase(body, c.req.raw.signal))); });
+  app.post('/api/birth/compare-case', async c => {
+    const body = await input(c.req, birthCompareFetchInput);
+    if (!body.forceRefresh) {
+      const cached = store.getBirthCaseCache(body.env, body.applyNo, body.userId);
+      if (cached) {
+        console.log(`[birth-cache] hit env=${body.env} applyNo=${body.applyNo}`);
+        return c.json(ok(cached));
+      }
+    }
+    const fresh = await service.birthCompareCase(body, c.req.raw.signal);
+    return c.json(ok(store.saveBirthCaseCache(fresh)));
+  });
+  app.post('/api/birth/mock-complete', async c => { const body = await input(c.req, birthMockCompleteInput); return c.json(ok(await service.birthMockComplete(body, c.req.raw.signal))); });
   app.post('/api/login-helper/token', async c => { const body = await input(c.req, loginTokenInput); return c.json(ok(await service.loginToken(body, c.req.raw.signal))); });
   app.get('/api/login-accounts', c => c.json(ok(store.listAccounts())));
   app.post('/api/login-accounts', async c => c.json(ok(store.saveAccount(await input(c.req, loginAccountInput))), 201));

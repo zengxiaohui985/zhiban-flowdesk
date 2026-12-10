@@ -31,3 +31,6 @@
 .skill-status-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:#38a169}
 .skill-status-badge.off{color:#8b99ad;font-weight:400}
 .skill-status-badge.off::before{background:#cbd5e1}
+
+.compare-cards-pair{justify-content:center;align-items:center;gap:24px;padding:12px 0}
+.compare-center-action{display:flex;align-items:center;justify-content:center;flex-shrink:0;padding:0 6px}

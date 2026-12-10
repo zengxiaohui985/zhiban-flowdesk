@@ -192,3 +192,69 @@ test('birth compare logs in via userId SSO cookie jar and fetches born apply dat
   assert.equal(dataCall.cookie, 'SESSION=unit-session-cookie');
   assert.deepEqual(JSON.parse(dataCall.body!), { applyNo: 'L000111260004T0' });
 });
+
+
+test('birthMockComplete always targets test origin and generates valid ResultCertNo for 0105105000-01-99', async () => {
+  const seenUrls: string[] = [];
+  const fetcher = (async (url: string, init: RequestInit = {}) => {
+    assert.equal(init.method, 'GET');
+    seenUrls.push(url);
+    return json({ code: 0, message: 'ok' });
+  }) as Fetcher;
+
+  const service = createService('live', undefined, fetcher);
+
+  const r1 = await service.birthMockComplete({
+    itemCode: '3120W4175000',
+    itemName: '出生医学证明签发',
+    subApplyNo: 'SUB-001',
+    status: '办结',
+  });
+  const u1 = new URL(seenUrls[0]);
+  assert.equal(u1.origin, 'https://zwdtyjschange.sh.gov.cn');
+  assert.equal(u1.pathname, '/smzy/shspacelife/villageYbsl/changestatus');
+  assert.equal(u1.searchParams.get('applyNo'), 'SUB-001');
+  assert.equal(u1.searchParams.get('status'), '办结');
+  assert.equal(u1.searchParams.get('itemCode'), '3120W4175000');
+  assert.equal(u1.searchParams.get('ResultCertNo'), null);
+  assert.equal(r1.resultCertNo, undefined);
+
+  const r2 = await service.birthMockComplete({
+    itemCode: '0105105000-01-99',
+    itemName: '申报出生登记',
+    subApplyNo: 'SUB-002',
+    status: '办结',
+  });
+  const u2 = new URL(seenUrls[1]);
+  const certNo = u2.searchParams.get('ResultCertNo') || '';
+  assert.match(certNo, /^3101132026\d{7}[\dX]$/);
+  assert.equal(r2.resultCertNo, certNo);
+});
+
+
+test('birth case cache stores up to 20 latest entries isolated by env, applyNo, and userId', () => {
+  const store = createStore(':memory:');
+  try {
+    for (let i = 1; i <= 25; i++) {
+      store.saveBirthCaseCache({
+        env: 'test',
+        targetOrigin: 'https://zwdtyjschange.sh.gov.cn',
+        applyNo: `CASE-${String(i).padStart(2, '0')}`,
+        userId: 'uid-1',
+        caseData: { main: { babyName: `宝宝${i}` }, items: [] },
+      });
+    }
+    // Latest 20 kept; oldest 5 evicted
+    assert.equal(store.getBirthCaseCache('test', 'CASE-01', 'uid-1'), null);
+    assert.equal(store.getBirthCaseCache('test', 'CASE-05', 'uid-1'), null);
+    const hit = store.getBirthCaseCache('test', 'CASE-25', 'uid-1');
+    assert(hit);
+    assert.equal(hit.fromCache, true);
+    assert.equal((hit.caseData.main as { babyName: string }).babyName, '宝宝25');
+    // Different env or userId does not hit
+    assert.equal(store.getBirthCaseCache('production', 'CASE-25', 'uid-1'), null);
+    assert.equal(store.getBirthCaseCache('test', 'CASE-25', 'uid-2'), null);
+  } finally {
+    store.close();
+  }
+});

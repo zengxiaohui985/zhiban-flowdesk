@@ -34,6 +34,14 @@ export const birthCompareFetchInput = z.object({
   applyNo: z.string().trim().min(1, '请填写办件编码').max(120),
   userId: z.string().trim().min(1, '请填写 userId').max(120),
   env: loginEnv,
+  forceRefresh: z.boolean().optional(),
+});
+export const birthMockCompleteInput = z.object({
+  itemName: z.string().trim().min(1, '缺少事项名称').max(120),
+  subApplyNo: z.string().trim().min(1, '缺少子办件号').max(80),
+  itemCode: z.string().trim().min(1, '缺少事项编码').max(80),
+  status: z.string().trim().min(1).max(30).default('办结'),
+  resultCertNo: z.string().trim().max(32).optional(),
 });
 export const cryptoAlgorithm = z.enum(['aes', 'sm4']);
 export const cryptoMode = z.enum(['ecb', 'cbc']);
@@ -131,9 +139,27 @@ export type LoginEnv = z.infer<typeof loginEnv>;
 export type LoginAccountInput = z.infer<typeof loginAccountInput>;
 export type LoginTokenInput = z.infer<typeof loginTokenInput>;
 export type BirthCompareFetchInput = z.infer<typeof birthCompareFetchInput>;
+export type BirthMockCompleteInput = z.infer<typeof birthMockCompleteInput>;
 export type LoginAccount = { id: string; name: string; userId: string; userType: LoginUserType };
 export type LoginTokenResult = { env: LoginEnv; targetOrigin: string; userId: string; userType: LoginUserType; token: string; loginUrl: string };
-export type BirthCompareCaseResult = { env: LoginEnv; targetOrigin: string; applyNo: string; userId: string; caseData: DataRecord };
+export type BirthCompareCaseResult = {
+  env: LoginEnv;
+  targetOrigin: string;
+  applyNo: string;
+  userId: string;
+  caseData: DataRecord;
+  fromCache?: boolean;
+  cachedAt?: number;
+};
+export type BirthMockCompleteResult = {
+  itemCode: string;
+  itemName: string;
+  subApplyNo: string;
+  status: string;
+  resultCertNo?: string;
+  upstreamStatus: number;
+  message: string;
+};
 export type CryptoAlgorithm = z.infer<typeof cryptoAlgorithm>;
 export type CryptoMode = z.infer<typeof cryptoMode>;
 export type CryptoEncoding = z.infer<typeof cryptoEncoding>;

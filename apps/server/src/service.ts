@@ -4,6 +4,8 @@ import { caseRecordSchema, materialSchema, bookDataSchema, certificateSchema, re
 import type {
   BirthCompareCaseResult,
   BirthCompareFetchInput,
+  BirthMockCompleteInput,
+  BirthMockCompleteResult,
   BookInput,
   CertInput,
   CaseResult,
@@ -472,6 +474,79 @@ export function createService(mode: 'sample' | 'live', config?: RuntimeConnectio
       }
       return { env: input.env, targetOrigin, applyNo: input.applyNo, userId: input.userId, caseData };
     },
+    async birthMockComplete(input: BirthMockCompleteInput, signal?: AbortSignal): Promise<BirthMockCompleteResult> {
+      // 模拟办结严格仅允许测试环境，禁止调用正式环境
+      const testOrigin = 'https://zwdtyjschange.sh.gov.cn';
+      const url = new URL('/smzy/shspacelife/villageYbsl/changestatus', testOrigin);
+      url.searchParams.set('itemName', input.itemName);
+      url.searchParams.set('applyNo', input.subApplyNo);
+      url.searchParams.set('status', input.status || '办结');
+      url.searchParams.set('itemCode', input.itemCode);
+
+      let resultCertNo: string | undefined;
+      if (input.itemCode === '0105105000-01-99') {
+        resultCertNo = input.resultCertNo?.trim() || generateTestIdCard();
+        url.searchParams.set('ResultCertNo', resultCertNo);
+      }
+
+      const timeoutSignal = signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+        : AbortSignal.timeout(30_000);
+      let res: Response;
+      try {
+        res = await fetcher(url.toString(), {
+          method: 'GET',
+          headers: { Accept: '*/*', 'User-Agent': 'PostmanRuntime-ApipostRuntime/1.1.0' },
+          signal: timeoutSignal,
+        });
+      } catch (error) {
+        const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+        console.log(`[birth-complete] network error itemCode=${input.itemCode} code=${code || 'unknown'}`);
+        throw new AppError('UPSTREAM_NETWORK', signal?.aborted ? '请求已取消' : `模拟办结请求失败${code ? `（${code}）` : ''}`, 502);
+      }
+      const rawText = new TextDecoder().decode(await bytes(res, 64 * 1024)).trim();
+      console.log(`[birth-complete] itemCode=${input.itemCode} status=${res.status} bodyLen=${rawText.length}`);
+      if (!res.ok) {
+        throw new AppError('UPSTREAM_HTTP', `模拟办结失败：HTTP ${res.status}`, 502);
+      }
+      let message = '已触发测试环境模拟办结';
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText) as Record<string, unknown>;
+          const msg =
+            (typeof parsed.message === 'string' && parsed.message.trim()) ||
+            (typeof parsed.msg === 'string' && parsed.msg.trim()) ||
+            (typeof parsed.errMsg === 'string' && parsed.errMsg.trim()) ||
+            '';
+          if (msg) message = msg.slice(0, 120);
+        } catch {
+          if (!rawText.startsWith('<')) message = rawText.slice(0, 120);
+        }
+      }
+      return {
+        itemCode: input.itemCode,
+        itemName: input.itemName,
+        subApplyNo: input.subApplyNo,
+        status: input.status || '办结',
+        ...(resultCertNo ? { resultCertNo } : {}),
+        upstreamStatus: res.status,
+        message,
+      };
+    },
   };
+}
+function generateTestIdCard(): string {
+  const year = '2026';
+  const month = String(Math.floor(Math.random() * 12) + 1).padStart(2, '0');
+  const daysInMonth = month === '02' ? 28 : ['04', '06', '09', '11'].includes(month) ? 30 : 31;
+  const day = String(Math.floor(Math.random() * daysInMonth) + 1).padStart(2, '0');
+  const seq = String(Math.floor(Math.random() * 1000)).padStart(3, '0');
+  const id17 = `310113${year}${month}${day}${seq}`;
+  const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+  const checkMap = ['1', '0', 'X', '9', '8', '7', '6', '5', '4', '3', '2'];
+  let sum = 0;
+  for (let i = 0; i < 17; i++) sum += parseInt(id17[i], 10) * weights[i];
+  return id17 + checkMap[sum % 11];
 }
 export type Service = ReturnType<typeof createService>;

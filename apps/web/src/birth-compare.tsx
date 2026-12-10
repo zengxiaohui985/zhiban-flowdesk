@@ -19,9 +19,20 @@ const ITEM_CODE_ALIAS: Record<string, string> = {
   '11310000MB2F30661Y231203606800002': '11310000MB2F30661Y231203608300001',
 };
 
-function normalizeItemCode(code: string): string {
+export function normalizeItemCode(code: string): string {
   return ITEM_CODE_ALIAS[code] || code;
 }
+
+const MAIN_IGNORED_COMPARE_KEYS = new Set(['insertTime', 'commitFlag', 'commitTime']);
+const BASE_INFO_IGNORED_COMPARE_KEYS = new Set([
+  'status',
+  'insertTime',
+  'commitFlag',
+  'commitTime',
+  'updateTime',
+  'refusalCause',
+  'changFlag',
+]);
 
 type LoadedCase = BirthCompareCaseResult & { localId: string };
 type BornItem = {
@@ -150,7 +161,12 @@ function JsonDiffModal({
 
 type FilterMode = 'all' | 'diff' | 'ai-abnormal';
 
-function buildFieldRows(fields: FieldDef[], leftData: DataRecord | null | undefined, rightData: DataRecord | null | undefined) {
+function buildFieldRows(
+  fields: FieldDef[],
+  leftData: DataRecord | null | undefined,
+  rightData: DataRecord | null | undefined,
+  ignoredKeys?: Set<string>,
+) {
   const known = new Set(fields.map(f => f.key));
   const extraKeys = [...new Set([...Object.keys(leftData || {}), ...Object.keys(rightData || {})])].filter(
     k => !known.has(k) && k !== 'uuid',
@@ -161,6 +177,7 @@ function buildFieldRows(fields: FieldDef[], leftData: DataRecord | null | undefi
     const rightRaw = rightData?.[f.key];
     const left = displayVal(leftRaw);
     const right = displayVal(rightRaw);
+    const ignored = Boolean(ignoredKeys?.has(f.key));
     return {
       key: f.key,
       label: f.label,
@@ -169,7 +186,8 @@ function buildFieldRows(fields: FieldDef[], leftData: DataRecord | null | undefi
       rightRaw,
       left,
       right,
-      diff: left !== right,
+      ignored,
+      diff: ignored ? false : left !== right,
     };
   });
 }
@@ -181,6 +199,7 @@ function DiffTable({
   filterMode,
   aiMap,
   keyPrefix = '',
+  ignoredKeys,
   onOpenJson,
 }: {
   fields: FieldDef[];
@@ -189,17 +208,18 @@ function DiffTable({
   filterMode: FilterMode;
   aiMap?: Record<string, AiCompareItemResult>;
   keyPrefix?: string;
+  ignoredKeys?: Set<string>;
   onOpenJson: (title: string, left: unknown, right: unknown) => void;
 }) {
   const rows = useMemo(() => {
-    const mapped = buildFieldRows(fields, leftData, rightData).map(row => ({
+    const mapped = buildFieldRows(fields, leftData, rightData, ignoredKeys).map(row => ({
       ...row,
-      ai: aiMap?.[keyPrefix + row.key],
+      ai: row.ignored ? undefined : aiMap?.[keyPrefix + row.key],
     }));
     if (filterMode === 'diff') return mapped.filter(row => row.diff);
     if (filterMode === 'ai-abnormal') return mapped.filter(row => row.ai && (row.ai.level === 'abnormal' || row.ai.level === 'warning'));
     return mapped;
-  }, [fields, leftData, rightData, filterMode, aiMap, keyPrefix]);
+  }, [fields, leftData, rightData, filterMode, aiMap, keyPrefix, ignoredKeys]);
 
   return (
     <Table
@@ -322,6 +342,25 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
     setModalOpen(true);
   }
 
+  const [refreshingId, setRefreshingId] = useState('');
+
+  async function refreshCase(item: LoadedCase) {
+    setRefreshingId(item.localId);
+    try {
+      const res = await api<BirthCompareCaseResult>('/birth/compare-case', {
+        env: item.env,
+        applyNo: item.applyNo,
+        userId: item.userId,
+        forceRefresh: true,
+      });
+      setCases(old => old.map(c => (c.localId === item.localId ? { ...res, localId: item.localId } : c)));
+    } catch {
+      // keep existing card data on error
+    } finally {
+      setRefreshingId('');
+    }
+  }
+
   async function handleAddCase() {
     try {
       const values = await form.validateFields();
@@ -334,9 +373,9 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
       if (controller.signal.aborted) return;
       const item: LoadedCase = { ...res, localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` };
       setCases(old => {
-        const next = [...old, item];
-        if (!leftId) setLeftId(item.localId);
-        else if (!rightId) setRightId(item.localId);
+        const next = [...old.slice(0, 1), item];
+        if (!leftId || old.length === 0) setLeftId(item.localId);
+        else setRightId(item.localId);
         return next;
       });
       setModalOpen(false);
@@ -508,8 +547,8 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
 
     try {
       const allFields: { scopeKey: string; scopeLabel: string; key: string; label: string; left: string; right: string }[] = [];
-      // 1. 主表
-      for (const row of buildFieldRows(mainFields, getMain(leftCase.caseData), getMain(rightCase.caseData))) {
+      // 1. 主表（排除系统非业务字段）
+      for (const row of buildFieldRows(mainFields, getMain(leftCase.caseData), getMain(rightCase.caseData), MAIN_IGNORED_COMPARE_KEYS)) {
         if (row.diff) {
           allFields.push({
             scopeKey: 'main',
@@ -526,7 +565,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
         if (nav.key === 'main' || nav.disabled) continue;
         const lItem = getItems(leftCase.caseData).find(i => normalizeItemCode(i.itemCode) === nav.key) || null;
         const rItem = getItems(rightCase.caseData).find(i => normalizeItemCode(i.itemCode) === nav.key) || null;
-        for (const row of buildFieldRows(baseInfoFields, lItem?.baseInfo, rItem?.baseInfo)) {
+        for (const row of buildFieldRows(baseInfoFields, lItem?.baseInfo, rItem?.baseInfo, BASE_INFO_IGNORED_COMPARE_KEYS)) {
           if (row.diff) {
             allFields.push({
               scopeKey: nav.key,
@@ -599,18 +638,18 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
             title={
               <Space>
                 <span>待比对办件</span>
-                <span className="muted">已添加 {cases.length} 个（至少 2 个后可开始比对）</span>
+                <span className="muted">已添加 {cases.length} / 2 个</span>
               </Space>
             }
           >
-            <div className="compare-cards-row">
-              {cases.map(item => {
+            <div className={`compare-cards-row ${cases.length === 2 ? 'compare-cards-pair' : ''}`}>
+              {cases.map((item, idx) => {
                 const main = getMain(item.caseData);
                 const itemsCount = getItems(item.caseData).length;
-                const isLeft = leftCase?.localId === item.localId;
-                const isRight = rightCase?.localId === item.localId;
-                return (
-                  <div key={item.localId} className={`compare-case-card ${isLeft || isRight ? 'compare-case-card-selected' : ''}`}>
+                const isLeft = idx === 0;
+                const isRight = idx === 1;
+                const card = (
+                  <div key={item.localId} className="compare-case-card compare-case-card-selected">
                     <div className="compare-case-card-head">
                       <Space size={6}>
                         <Tag color={item.env === 'production' ? 'green' : 'blue'}>
@@ -618,15 +657,27 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                         </Tag>
                         {isLeft && <Tag color="geekblue">左办件</Tag>}
                         {isRight && <Tag color="purple">右办件</Tag>}
+                        {item.fromCache && <Tag>缓存</Tag>}
                       </Space>
-                      <Button
-                        type="text"
-                        size="small"
-                        danger
-                        icon={<DeleteOutlined aria-hidden />}
-                        aria-label="移除办件"
-                        onClick={() => removeCase(item.localId)}
-                      />
+                      <Space size={2}>
+                        <Button
+                          type="text"
+                          size="small"
+                          loading={refreshingId === item.localId}
+                          icon={<ReloadOutlined aria-hidden />}
+                          aria-label="强制重新拉取"
+                          title="跳过缓存重新拉取最新数据"
+                          onClick={() => void refreshCase(item)}
+                        />
+                        <Button
+                          type="text"
+                          size="small"
+                          danger
+                          icon={<DeleteOutlined aria-hidden />}
+                          aria-label="移除办件"
+                          onClick={() => removeCase(item.localId)}
+                        />
+                      </Space>
                     </div>
                     <div className="compare-case-no mono">{item.applyNo}</div>
                     <div className="compare-case-meta">
@@ -634,48 +685,37 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                       <div>母亲：{displayVal(main.motherName)} · 父亲：{displayVal(main.fatherName)}</div>
                       <div>子事项：{itemsCount} 项</div>
                     </div>
-                    {cases.length > 2 && (
-                      <Space size={6} style={{ marginTop: 10 }}>
-                        <Button size="small" type={isLeft ? 'primary' : 'default'} onClick={() => setLeftId(item.localId)}>
-                          设为左
-                        </Button>
-                        <Button size="small" type={isRight ? 'primary' : 'default'} onClick={() => setRightId(item.localId)}>
-                          设为右
-                        </Button>
-                      </Space>
-                    )}
                   </div>
                 );
+                if (cases.length === 2 && idx === 0 && leftCase && rightCase) {
+                  return (
+                    <div key="pair-left-and-action" style={{ display: 'contents' }}>
+                      {card}
+                      <div className="compare-center-action">
+                        <Button
+                          type="primary"
+                          size="large"
+                          icon={<DiffOutlined aria-hidden />}
+                          onClick={() => void startFullCompare()}
+                        >
+                          开始比对
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                }
+                return card;
               })}
 
-              {/* 右边始终存在一个 ➕ 卡片 */}
-              <button type="button" className="compare-add-card" onClick={openAddModal}>
-                <PlusOutlined className="compare-add-icon" />
-                <span>添加办件</span>
-                <small>输入办件编码与 userId 自动获取</small>
-              </button>
+              {cases.length < 2 && (
+                <button type="button" className="compare-add-card" onClick={openAddModal}>
+                  <PlusOutlined className="compare-add-icon" />
+                  <span>添加办件</span>
+                  <small>输入办件编码与 userId 自动获取</small>
+                </button>
+              )}
             </div>
           </Section>
-
-          {cases.length >= 2 && leftCase && rightCase && (
-            <div className="compare-start-bar">
-              <Space wrap size={16}>
-                <span className="muted">
-                  即将比对：<strong className="mono">{leftCase.applyNo}</strong>（{leftCase.env === 'production' ? '正式' : '测试'}）
-                  {' vs '}
-                  <strong className="mono">{rightCase.applyNo}</strong>（{rightCase.env === 'production' ? '正式' : '测试'}）
-                </span>
-                <Button
-                  type="primary"
-                  size="large"
-                  icon={<DiffOutlined aria-hidden />}
-                  onClick={() => void startFullCompare()}
-                >
-                  开始比对
-                </Button>
-              </Space>
-            </div>
-          )}
         </div>
       ) : viewStage === 'loading' ? (
         <div className="query-loading" style={{ minHeight: 360 }}>
@@ -774,6 +814,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                     rightData={getMain(rightCase.caseData)}
                     filterMode={filterMode}
                     aiMap={scopeAiMap}
+                    ignoredKeys={MAIN_IGNORED_COMPARE_KEYS}
                     onOpenJson={openJson}
                   />
                 ) : (
@@ -792,6 +833,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                             filterMode={filterMode}
                             aiMap={scopeAiMap}
                             keyPrefix="baseInfo."
+                            ignoredKeys={BASE_INFO_IGNORED_COMPARE_KEYS}
                             onOpenJson={openJson}
                           />
                         ),

@@ -5,6 +5,7 @@ import zhCN from 'antd/locale/zh_CN';
 import {
   AppstoreOutlined,
   BookOutlined,
+  CheckCircleOutlined,
   DatabaseOutlined,
   DiffOutlined,
   FileSearchOutlined,
@@ -31,6 +32,7 @@ import { ConnectionsPage } from './connections.tsx';
 import { HukouPage } from './hukou.tsx';
 import { PersonBasicPage, MarriagePage, DeliveryPage } from './birth.tsx';
 import { BirthComparePage } from './birth-compare.tsx';
+import { BirthCompletePage } from './birth-complete.tsx';
 import { LoginHelperPage, LoginAccountsPage } from './login-helper.tsx';
 import { CryptoPage } from './crypto.tsx';
 import { ModelsPage, SkillsPage } from './models.tsx';
@@ -66,6 +68,7 @@ const navigation = [
       { key: 'marriage', icon: <HeartOutlined />, label: '婚姻核验' },
       { key: 'delivery', icon: <ReadOutlined />, label: '分娩信息' },
       { key: 'birth-compare', icon: <DiffOutlined />, label: '办件比对' },
+      { key: 'birth-complete', icon: <CheckCircleOutlined />, label: '模拟办结' },
     ],
   },
   {
@@ -105,6 +108,7 @@ const parentModuleOf: Record<string, string> = {
   marriage: 'mod-birth',
   delivery: 'mod-birth',
   'birth-compare': 'mod-birth',
+  'birth-complete': 'mod-birth',
   'login-helper': 'mod-login',
   'login-accounts': 'mod-login',
   crypto: 'mod-tools',
@@ -124,6 +128,7 @@ const titles: Record<string, [string, string]> = {
   marriage: ['出生一件事', '婚姻核验'],
   delivery: ['出生一件事', '分娩信息'],
   'birth-compare': ['出生一件事', '办件比对'],
+  'birth-complete': ['出生一件事', '模拟办结'],
   'login-helper': ['登录助手', '快捷登录'],
   'login-accounts': ['登录助手', '账号管理'],
   crypto: ['常用工具', '加解密'],
@@ -226,6 +231,8 @@ function Workbench() {
             <DeliveryPage bootstrap={bootstrap} onConnectionsChange={changeConnections} />
           ) : active === 'birth-compare' ? (
             <BirthComparePage accounts={bootstrap.loginAccounts} />
+          ) : active === 'birth-complete' ? (
+            <BirthCompletePage accounts={bootstrap.loginAccounts} />
           ) : active === 'login-helper' ? (
             <LoginHelperPage accounts={bootstrap.loginAccounts} />
           ) : active === 'login-accounts' ? (

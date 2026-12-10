@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput } from '@zhiban/contracts';
+import type { BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv } from '@zhiban/contracts';
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -81,6 +81,38 @@ export function createStore(path: string) {
     },
     clearCryptoHistory() {
       db.prepare('DELETE FROM crypto_history').run();
+    },
+    getBirthCaseCache(env: LoginEnv, applyNo: string, userId: string): BirthCompareCaseResult | null {
+      const cacheKey = `${env}::${applyNo}::${userId}`;
+      const row = db
+        .prepare('SELECT env, apply_no AS applyNo, user_id AS userId, target_origin AS targetOrigin, payload, updated_at AS updatedAt FROM birth_case_cache WHERE cache_key=?')
+        .get(cacheKey) as { env: LoginEnv; applyNo: string; userId: string; targetOrigin: string; payload: string; updatedAt: number } | undefined;
+      if (!row) return null;
+      const now = Date.now();
+      db.prepare('UPDATE birth_case_cache SET updated_at=? WHERE cache_key=?').run(now, cacheKey);
+      try {
+        return {
+          env: row.env,
+          targetOrigin: row.targetOrigin,
+          applyNo: row.applyNo,
+          userId: row.userId,
+          caseData: JSON.parse(row.payload),
+          fromCache: true,
+          cachedAt: row.updatedAt,
+        };
+      } catch {
+        db.prepare('DELETE FROM birth_case_cache WHERE cache_key=?').run(cacheKey);
+        return null;
+      }
+    },
+    saveBirthCaseCache(result: BirthCompareCaseResult): BirthCompareCaseResult {
+      const cacheKey = `${result.env}::${result.applyNo}::${result.userId}`;
+      const now = Date.now();
+      db.prepare(
+        'INSERT INTO birth_case_cache (cache_key, env, apply_no, user_id, target_origin, payload, updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET target_origin=excluded.target_origin, payload=excluded.payload, updated_at=excluded.updated_at',
+      ).run(cacheKey, result.env, result.applyNo, result.userId, result.targetOrigin, JSON.stringify(result.caseData), now);
+      db.prepare('DELETE FROM birth_case_cache WHERE cache_key NOT IN (SELECT cache_key FROM birth_case_cache ORDER BY updated_at DESC, rowid DESC LIMIT 20)').run();
+      return { ...result, fromCache: false, cachedAt: now };
     },
     close() { db.close(); },
   };
