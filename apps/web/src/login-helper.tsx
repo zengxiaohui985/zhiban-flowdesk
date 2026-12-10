@@ -95,8 +95,7 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
               <div className="muted" style={{ marginBottom: 8 }}>选择账号</div>
               <Select
                 style={{ width: '100%' }}
-                showSearch
-                optionFilterProp="searchText"
+                showSearch={{ optionFilterProp: 'searchText' }}
                 value={isCustom ? '__custom__' : selectedAccount.id}
                 onChange={value => { setSelectedId(value); setError(''); setResult(null); }}
                 options={[
@@ -150,8 +149,7 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
               <Select
                 style={{ width: '100%' }}
                 allowClear
-                showSearch
-                optionFilterProp="searchText"
+                showSearch={{ optionFilterProp: 'searchText' }}
                 placeholder={envUrls.length ? '不选则默认跳转首页' : '当前环境与身份下暂无已维护地址'}
                 value={selectedUrl ? selectedUrl.id : undefined}
                 onChange={value => { setSelectedUrlId(value || ''); setResult(null); }}

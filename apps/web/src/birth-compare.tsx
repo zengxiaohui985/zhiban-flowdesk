@@ -1012,8 +1012,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
           {accounts.length > 0 && (
             <Form.Item label="快捷选择常用账号">
               <Select
-                showSearch
-                optionFilterProp="searchText"
+                showSearch={{ optionFilterProp: 'searchText' }}
                 value={accountPick}
                 onChange={value => {
                   setAccountPick(value);
