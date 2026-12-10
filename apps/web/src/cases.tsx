@@ -11,7 +11,7 @@ const CASE_INFO_FIELDS = [
   'itemCode',
   'itemName',
   'userId',
-  'username',
+  'targetName',
   'licenseType',
   'licenseNo',
   'mobile',
