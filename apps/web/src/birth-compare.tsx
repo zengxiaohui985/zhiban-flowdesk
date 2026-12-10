@@ -262,6 +262,9 @@ function DiffTable({
               ) : row.diff ? (
                 <Tag color="orange" style={{ marginLeft: 6, fontSize: 10 }}>差异</Tag>
               ) : null}
+              {row.ai && (row.ai.level === 'abnormal' || row.ai.level === 'warning') && row.ai.source === 'ai' && (
+                <Tag bordered={false} color="purple" style={{ marginLeft: 4, fontSize: 10 }}>AI</Tag>
+              )}
               {row.ai && row.ai.level !== 'normal' && row.ai.reason && (
                 <div className="compare-ai-reason">{row.ai.reason}</div>
               )}
