@@ -140,9 +140,12 @@ export function createService(mode: 'sample' | 'live', config?: RuntimeConnectio
     async caseQuery(applyNo: string, signal?: AbortSignal): Promise<CaseResult> {
       if (mode === 'sample') return sampleService.caseQuery(applyNo);
       const cfg = connections().cases, tokens = new Map<string, Promise<string>>();
+      const isJoint = /^L/i.test(applyNo.trim());
       const [records, materials] = await Promise.all([
         resource(inContext(cfg.base, () => token(signal, cfg.base, tokens).then(accessToken => post(cfg.base, { accessToken, applyNo }, signal, fetcher)).then(jsonResponse).then(value => envelope(caseRecordSchema.array(), value)))),
-        resource(inContext(cfg.materials, () => token(signal, cfg.materials, tokens).then(accessToken => post(cfg.materials, { accessToken, applyNo }, signal, fetcher)).then(jsonResponse).then(value => envelope(materialSchema.array(), value)))),
+        isJoint
+          ? Promise.resolve({ status: 'ready' as const, data: [] })
+          : resource(inContext(cfg.materials, () => token(signal, cfg.materials, tokens).then(accessToken => post(cfg.materials, { accessToken, applyNo }, signal, fetcher)).then(jsonResponse).then(value => envelope(materialSchema.array(), value)))),
       ]);
       return { applyNo, records, materials };
     },
