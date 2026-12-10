@@ -250,11 +250,18 @@ export function CasePage({ bootstrap, applyNo, back, onConnectionsChange }: { bo
 
   const records = result?.records.status === 'ready' ? result.records.data : [];
   const mainRecord = records.find(row => row.applyNo === result?.applyNo) || records[0];
-  const isJoint = !!mainRecord && (/^L/i.test(mainRecord.applyNo) || records.length > 1);
+  const isJoint = !!mainRecord && (
+    mainRecord.type === '综合'
+      ? true
+      : mainRecord.type === '单部门'
+        ? false
+        : (/^L/i.test(mainRecord.applyNo) || records.length > 1)
+  );
   const subRecords = isJoint ? records.filter(row => row !== mainRecord) : [];
   const parentApplyNo = !isJoint && typeof mainRecord?.parentApplyNo === 'string' && mainRecord.parentApplyNo.trim()
     ? mainRecord.parentApplyNo.trim()
     : '';
+  const caseTypeLabel = isJoint ? '联办件' : (parentApplyNo || mainRecord?.subApply === '1') ? '子办件' : '单事项';
   const materialApplyNo = !isJoint ? (mainRecord?.applyNo || result?.applyNo) : undefined;
   const materials = materialApplyNo
     ? materialCache[materialApplyNo] || (result?.applyNo === materialApplyNo ? result.materials : undefined)
@@ -318,7 +325,7 @@ export function CasePage({ bootstrap, applyNo, back, onConnectionsChange }: { bo
                 <Space size={8}>
                   <span>办件信息</span>
                   <Tag bordered={false} color={isJoint ? 'blue' : 'default'}>
-                    {isJoint ? '联办件' : '子办件'}
+                    {caseTypeLabel}
                   </Tag>
                   <Tag bordered={false} color={statusColor(mainRecord.displayStatus || mainRecord.status)}>
                     {shown(mainRecord.displayStatus || mainRecord.status)}

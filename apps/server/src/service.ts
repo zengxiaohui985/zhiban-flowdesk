@@ -140,13 +140,14 @@ export function createService(mode: 'sample' | 'live', config?: RuntimeConnectio
     async caseQuery(applyNo: string, signal?: AbortSignal): Promise<CaseResult> {
       if (mode === 'sample') return sampleService.caseQuery(applyNo);
       const cfg = connections().cases, tokens = new Map<string, Promise<string>>();
-      const isJoint = /^L/i.test(applyNo.trim());
-      const [records, materials] = await Promise.all([
-        resource(inContext(cfg.base, () => token(signal, cfg.base, tokens).then(accessToken => post(cfg.base, { accessToken, applyNo }, signal, fetcher)).then(jsonResponse).then(value => envelope(caseRecordSchema.array(), value)))),
-        isJoint
-          ? Promise.resolve({ status: 'ready' as const, data: [] })
-          : resource(inContext(cfg.materials, () => token(signal, cfg.materials, tokens).then(accessToken => post(cfg.materials, { accessToken, applyNo }, signal, fetcher)).then(jsonResponse).then(value => envelope(materialSchema.array(), value)))),
-      ]);
+      const records = await resource(inContext(cfg.base, () => token(signal, cfg.base, tokens).then(accessToken => post(cfg.base, { accessToken, applyNo }, signal, fetcher)).then(jsonResponse).then(value => envelope(caseRecordSchema.array(), value))));
+      const mainRecord = records.status === 'ready' ? (records.data.find(r => r.applyNo === applyNo) || records.data[0]) : undefined;
+      const isJoint = mainRecord
+        ? (mainRecord.type === '综合' ? true : mainRecord.type === '单部门' ? false : (/^L/i.test(mainRecord.applyNo) || (records.status === 'ready' && records.data.length > 1)))
+        : /^L/i.test(applyNo.trim());
+      const materials = isJoint
+        ? { status: 'ready' as const, data: [] }
+        : await resource(inContext(cfg.materials, () => token(signal, cfg.materials, tokens).then(accessToken => post(cfg.materials, { accessToken, applyNo }, signal, fetcher)).then(jsonResponse).then(value => envelope(materialSchema.array(), value))));
       return { applyNo, records, materials };
     },
     async book(input: BookInput, signal?: AbortSignal) {
