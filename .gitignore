@@ -16,3 +16,6 @@ downloads/
 tmp/
 private/
 secrets/
+
+docs/
+HANDOFF.md
