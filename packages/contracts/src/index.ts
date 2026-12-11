@@ -127,6 +127,38 @@ export const aiCompareFullInput = z.object({
   fields: z.array(aiCompareDiffField).max(2000),
   forceRefresh: z.boolean().optional(),
 });
+export const wandaKvItem = z.object({
+  key: z.string().max(200),
+  value: z.string().max(20000),
+  enabled: z.boolean().default(true),
+});
+export const wandaPresetInput = z.object({
+  name: z.string().trim().min(1, '请填写接口名称').max(80),
+  env: z.enum(['test', 'production']).default('test'),
+  customUrl: z.string().trim().max(2048).default(''),
+  method: z.enum(['POST', 'GET']).default('POST'),
+  appid: z.string().trim().max(200).default(''),
+  apiname: z.string().trim().max(200).default(''),
+  appkey: z.string().max(200).default(''),
+  bodyType: z.enum(['none', 'json', 'form']).default('json'),
+  bodyJson: z.string().max(200_000).default(''),
+  queryParams: z.array(wandaKvItem).max(100).default([]),
+  formParams: z.array(wandaKvItem).max(100).default([]),
+  headers: z.array(wandaKvItem).max(100).default([]),
+});
+export const wandaInvokeInput = z.object({
+  env: z.enum(['test', 'production']).default('test'),
+  customUrl: z.string().trim().max(2048).default(''),
+  method: z.enum(['POST', 'GET']).default('POST'),
+  appid: z.string().trim().min(1, '请填写 appid').max(200),
+  apiname: z.string().trim().min(1, '请填写 apiname').max(200),
+  appkey: z.string().trim().min(1, '请填写 appkey').max(200),
+  bodyType: z.enum(['none', 'json', 'form']).default('json'),
+  bodyJson: z.string().max(200_000).default(''),
+  queryParams: z.array(wandaKvItem).max(100).default([]),
+  formParams: z.array(wandaKvItem).max(100).default([]),
+  headers: z.array(wandaKvItem).max(100).default([]),
+});
 export const codeInput = z.object({ name: z.string().trim().min(1, '请填写证照名称').max(50), code: z.string().trim().min(1, '请填写证照编码').max(100) });
 export const recordSchema = z.record(z.string(), z.unknown());
 export const caseRecordSchema = z.object({ applyNo: z.string(), itemName: z.string() }).passthrough();
@@ -231,6 +263,28 @@ export type AiCompareFullResult = {
   summary: string;
   stats: { totalDiffs: number; ruleDecided: number; aiDecided: number; cacheHit?: number; abnormal: number; warning: number; normal: number };
   items: AiCompareItemResult[];
+};
+export type WandaKvItem = z.infer<typeof wandaKvItem>;
+export type WandaPresetInput = z.infer<typeof wandaPresetInput>;
+export type WandaPresetItem = WandaPresetInput & { id: string; updatedAt: number };
+export type WandaInvokeInput = z.infer<typeof wandaInvokeInput>;
+export type WandaInvokeResult = {
+  status: number;
+  statusText: string;
+  elapsedMs: number;
+  contentType: string;
+  size: number;
+  kind: 'json' | 'text' | 'binary';
+  filename?: string;
+  bodyText?: string;
+  bodyBase64?: string;
+  responseHeaders: Record<string, string>;
+  requestSnapshot: {
+    url: string;
+    method: 'POST' | 'GET';
+    headers: Record<string, string>;
+    bodyPreview: string;
+  };
 };
 export type CodeInput = z.infer<typeof codeInput>;
 export type CertCode = { id: string; name: string; code: string | null };

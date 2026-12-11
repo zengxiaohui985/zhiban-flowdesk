@@ -2,9 +2,10 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareAppliesInput, birthCompareFetchInput, birthMockCompleteInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, codeInput } from '@zhiban/contracts';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareAppliesInput, birthCompareFetchInput, birthMockCompleteInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, wandaPresetInput, wandaInvokeInput, codeInput } from '@zhiban/contracts';
 import { encryptText, decryptText, smartDecryptText, DEFAULT_SM4_IV } from './crypto-engine.ts';
 import { listSkills, resolveSceneSkills, createSkill, saveSkill, removeSkill, testAiModel, analyzeFullCaseDiff } from './ai.ts';
+import { invokeWandaGateway } from './wanda.ts';
 import { AppError, publicError } from './errors.ts';
 import type { Service } from './service.ts';
 import type { createStore } from './store.ts';
@@ -27,10 +28,11 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   });
   app.use('/api/crypto/*', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '输入文本超过 2MB 上限' } }, 413) }));
   app.use('/api/birth/compare-ai', bodyLimit({ maxSize: 512 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '比对字段数据过大' } }, 413) }));
+  app.use('/api/wanda/*', bodyLimit({ maxSize: 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '请求参数过大' } }, 413) }));
   app.use('/api/skills', bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '规则内容过大' } }, 413) }));
   app.use('/api/skills/*', bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '规则内容过大' } }, 413) }));
   app.use('/api/*', async (c, next) => {
-    if (c.req.path.startsWith('/api/crypto/') || c.req.path === '/api/birth/compare-ai' || c.req.path === '/api/skills' || c.req.path.startsWith('/api/skills/')) return next();
+    if (c.req.path.startsWith('/api/crypto/') || c.req.path.startsWith('/api/wanda/') || c.req.path === '/api/birth/compare-ai' || c.req.path === '/api/skills' || c.req.path.startsWith('/api/skills/')) return next();
     return bodyLimit({ maxSize: 32 * 1024, onError: ctx => ctx.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '提交内容过大' } }, 413) })(c, next);
   });
   app.onError((error, c) => {
@@ -197,6 +199,15 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.delete('/api/skills/:id', c => {
     removeSkill(c.req.param('id'));
     return c.json(ok(null));
+  });
+  app.get('/api/wanda/presets', c => c.json(ok(store.listWandaPresets())));
+  app.post('/api/wanda/presets', async c => c.json(ok(store.saveWandaPreset(await input(c.req, wandaPresetInput))), 201));
+  app.put('/api/wanda/presets/:id', async c => c.json(ok(store.saveWandaPreset(await input(c.req, wandaPresetInput), c.req.param('id')))));
+  app.delete('/api/wanda/presets/:id', c => { store.removeWandaPreset(c.req.param('id')); return c.json(ok(null)); });
+  app.post('/api/wanda/invoke', async c => {
+    const body = await input(c.req, wandaInvokeInput);
+    const gw = connections ? connections.resolveGatewayEnv(body.env) : { baseUrl: '', headers: {}, signTime: '' };
+    return c.json(ok(await invokeWandaGateway(body, gw, c.req.raw.signal)));
   });
   app.post('/api/birth/compare-ai', async c => {
     const body = await input(c.req, aiCompareFullInput);

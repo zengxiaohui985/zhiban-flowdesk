@@ -718,6 +718,10 @@ export function createConnectionStore(
       if (!found) throw new AppError('AI_MODEL_REQUIRED', '尚未配置 AI 模型，请先打开「工作台配置 → 模型配置」添加模型', 409);
       return { ...found };
     },
+    resolveGatewayEnv(env: GatewayEnv): { baseUrl: string; headers: Record<string, string>; signTime: string } {
+      const target = data.gateway[env] || { baseUrl: '', headers: {}, signTime: '' };
+      return { baseUrl: target.baseUrl || '', headers: { ...(target.headers || {}) }, signTime: target.signTime || '' };
+    },
     resolve(): RuntimeConnections {
       const caseProfile = data.profiles.find(p => p.id === data.active.cases && p.system === 'cases');
       const certProfile = data.profiles.find(p => p.id === data.active.certificates && p.system === 'certificates');

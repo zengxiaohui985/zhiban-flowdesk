@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { AiCompareLevel, BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind } from '@zhiban/contracts';
+import type { AiCompareLevel, BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind, WandaKvItem, WandaPresetInput, WandaPresetItem } from '@zhiban/contracts';
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS wanda_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, custom_url TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT 'POST', appid TEXT NOT NULL DEFAULT '', apiname TEXT NOT NULL DEFAULT '', appkey TEXT NOT NULL DEFAULT '', body_type TEXT NOT NULL DEFAULT 'json', body_json TEXT NOT NULL DEFAULT '', query_params TEXT NOT NULL DEFAULT '[]', form_params TEXT NOT NULL DEFAULT '[]', headers TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -205,6 +205,67 @@ export function createStore(path: string) {
       db.prepare(
         'INSERT INTO ai_diff_cache (scope_key, field_key, shape_pair, skill_hash, model_id, level, reason, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(scope_key, field_key, shape_pair, skill_hash, model_id) DO UPDATE SET level=excluded.level, reason=excluded.reason, updated_at=excluded.updated_at',
       ).run(row.scopeKey, row.fieldKey, row.shapePair, row.skillHash, row.modelId, row.level, row.reason, Date.now());
+    },
+    listWandaPresets(): WandaPresetItem[] {
+      const rows = db
+        .prepare('SELECT id, name, env, custom_url AS customUrl, method, appid, apiname, appkey, body_type AS bodyType, body_json AS bodyJson, query_params AS queryParams, form_params AS formParams, headers, updated_at AS updatedAt FROM wanda_presets ORDER BY updated_at DESC, rowid DESC')
+        .all() as Array<{
+          id: string; name: string; env: 'test' | 'production'; customUrl: string; method: 'POST' | 'GET';
+          appid: string; apiname: string; appkey: string; bodyType: 'none' | 'json' | 'form'; bodyJson: string;
+          queryParams: string; formParams: string; headers: string; updatedAt: number;
+        }>;
+      const parseList = (raw: string): WandaKvItem[] => {
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      };
+      return rows.map(r => ({
+        id: r.id,
+        name: r.name,
+        env: r.env,
+        customUrl: r.customUrl,
+        method: r.method,
+        appid: r.appid,
+        apiname: r.apiname,
+        appkey: r.appkey,
+        bodyType: r.bodyType,
+        bodyJson: r.bodyJson,
+        queryParams: parseList(r.queryParams),
+        formParams: parseList(r.formParams),
+        headers: parseList(r.headers),
+        updatedAt: r.updatedAt,
+      }));
+    },
+    saveWandaPreset(input: WandaPresetInput, id: string = randomUUID()): WandaPresetItem {
+      const updatedAt = Date.now();
+      const cleanedAppkey = input.appkey.replace(/[-－—–\s]+/g, '');
+      db.prepare(
+        'INSERT INTO wanda_presets (id, name, env, custom_url, method, appid, apiname, appkey, body_type, body_json, query_params, form_params, headers, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, env=excluded.env, custom_url=excluded.custom_url, method=excluded.method, appid=excluded.appid, apiname=excluded.apiname, appkey=excluded.appkey, body_type=excluded.body_type, body_json=excluded.body_json, query_params=excluded.query_params, form_params=excluded.form_params, headers=excluded.headers, updated_at=excluded.updated_at',
+      ).run(
+        id,
+        input.name,
+        input.env,
+        input.customUrl,
+        input.method,
+        input.appid,
+        input.apiname,
+        cleanedAppkey,
+        input.bodyType,
+        input.bodyJson,
+        JSON.stringify(input.queryParams),
+        JSON.stringify(input.formParams),
+        JSON.stringify(input.headers),
+        updatedAt,
+      );
+      return { ...input, appkey: cleanedAppkey, id, updatedAt };
+    },
+    removeWandaPreset(id: string) {
+      if (!db.prepare('DELETE FROM wanda_presets WHERE id=?').run(id).changes) {
+        throw new AppError('NOT_FOUND', '该接口配置已被删除', 404);
+      }
     },
     close() { db.close(); },
   };

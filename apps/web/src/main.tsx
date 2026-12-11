@@ -21,6 +21,7 @@ import {
   SafetyCertificateOutlined,
   SettingOutlined,
   TeamOutlined,
+  ApiOutlined,
   ToolOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -36,6 +37,7 @@ import { BirthComparePage } from './birth-compare.tsx';
 import { BirthCompletePage } from './birth-complete.tsx';
 import { LoginHelperPage, LoginAccountsPage, LoginUrlsPage } from './login-helper.tsx';
 import { CryptoPage } from './crypto.tsx';
+import { WandaTesterPage } from './wanda-tester.tsx';
 import { ModelsPage, SkillsPage } from './models.tsx';
 import { ErrorState } from './components.tsx';
 import './styles.css';
@@ -86,7 +88,10 @@ const navigation = [
     key: 'mod-tools',
     icon: <ToolOutlined />,
     label: '常用工具',
-    children: [{ key: 'crypto', icon: <LockOutlined />, label: '加解密' }],
+    children: [
+      { key: 'crypto', icon: <LockOutlined />, label: '加解密' },
+      { key: 'wanda-tester', icon: <ApiOutlined />, label: '中台接口验证' },
+    ],
   },
   {
     key: 'mod-settings',
@@ -115,6 +120,7 @@ const parentModuleOf: Record<string, string> = {
   'login-accounts': 'mod-login',
   'login-urls': 'mod-login',
   crypto: 'mod-tools',
+  'wanda-tester': 'mod-tools',
   connections: 'mod-settings',
   models: 'mod-settings',
   skills: 'mod-settings',
@@ -136,6 +142,7 @@ const titles: Record<string, [string, string]> = {
   'login-accounts': ['登录助手', '账号管理'],
   'login-urls': ['登录助手', '地址管理'],
   crypto: ['常用工具', '加解密'],
+  'wanda-tester': ['常用工具', '中台接口验证'],
   connections: ['工作台配置', '连接配置'],
   models: ['工作台配置', '模型配置'],
   skills: ['工作台配置', '规则管理'],
@@ -247,6 +254,8 @@ function Workbench() {
             <LoginUrlsPage urls={bootstrap.loginUrls ?? []} update={loginUrls => setBootstrap({ ...bootstrap, loginUrls })} />
           ) : active === 'crypto' ? (
             <CryptoPage />
+          ) : active === 'wanda-tester' ? (
+            <WandaTesterPage gateway={bootstrap.connections?.gateway} />
           ) : (
             <CodesPage codes={bootstrap.codes} update={codes => setBootstrap({ ...bootstrap, codes })} />
           )}
