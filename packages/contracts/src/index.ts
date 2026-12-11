@@ -132,6 +132,11 @@ export const wandaKvItem = z.object({
   value: z.string().max(20000),
   enabled: z.boolean().default(true),
 });
+export const wandaCredsSchema = z.object({
+  appid: z.string().trim().max(200).default(''),
+  apiname: z.string().trim().max(200).default(''),
+  appkey: z.string().max(200).default(''),
+});
 export const wandaPresetInput = z.object({
   name: z.string().trim().min(1, '请填写接口名称').max(80),
   env: z.enum(['test', 'production']).default('test'),
@@ -140,6 +145,7 @@ export const wandaPresetInput = z.object({
   appid: z.string().trim().max(200).default(''),
   apiname: z.string().trim().max(200).default(''),
   appkey: z.string().max(200).default(''),
+  envCreds: z.object({ test: wandaCredsSchema, production: wandaCredsSchema }).optional(),
   bodyType: z.enum(['none', 'json', 'form']).default('json'),
   bodyJson: z.string().max(200_000).default(''),
   queryParams: z.array(wandaKvItem).max(100).default([]),
@@ -265,8 +271,10 @@ export type AiCompareFullResult = {
   items: AiCompareItemResult[];
 };
 export type WandaKvItem = z.infer<typeof wandaKvItem>;
+export type WandaCreds = z.infer<typeof wandaCredsSchema>;
+export type WandaEnvCreds = { test: WandaCreds; production: WandaCreds };
 export type WandaPresetInput = z.infer<typeof wandaPresetInput>;
-export type WandaPresetItem = WandaPresetInput & { id: string; updatedAt: number };
+export type WandaPresetItem = Omit<WandaPresetInput, 'envCreds'> & { id: string; envCreds: WandaEnvCreds; updatedAt: number };
 export type WandaInvokeInput = z.infer<typeof wandaInvokeInput>;
 export type WandaInvokeResult = {
   status: number;

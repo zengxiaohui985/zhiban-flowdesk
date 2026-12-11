@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { AiCompareLevel, BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind, WandaKvItem, WandaPresetInput, WandaPresetItem } from '@zhiban/contracts';
+import type { AiCompareLevel, BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind, WandaCreds, WandaEnvCreds, WandaKvItem, WandaPresetInput, WandaPresetItem } from '@zhiban/contracts';
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS wanda_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, custom_url TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT 'POST', appid TEXT NOT NULL DEFAULT '', apiname TEXT NOT NULL DEFAULT '', appkey TEXT NOT NULL DEFAULT '', body_type TEXT NOT NULL DEFAULT 'json', body_json TEXT NOT NULL DEFAULT '', query_params TEXT NOT NULL DEFAULT '[]', form_params TEXT NOT NULL DEFAULT '[]', headers TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS wanda_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, custom_url TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT 'POST', appid TEXT NOT NULL DEFAULT '', apiname TEXT NOT NULL DEFAULT '', appkey TEXT NOT NULL DEFAULT '', body_type TEXT NOT NULL DEFAULT 'json', body_json TEXT NOT NULL DEFAULT '', query_params TEXT NOT NULL DEFAULT '[]', form_params TEXT NOT NULL DEFAULT '[]', headers TEXT NOT NULL DEFAULT '[]', env_creds TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -23,6 +23,10 @@ export function createStore(path: string) {
   const loginUrlCols = db.prepare('PRAGMA table_info(login_urls)').all() as Array<{ name: string }>;
   if (!loginUrlCols.some(col => col.name === 'user_type')) {
     db.exec("ALTER TABLE login_urls ADD COLUMN user_type TEXT NOT NULL DEFAULT 'both'");
+  }
+  const wandaCols = db.prepare('PRAGMA table_info(wanda_presets)').all() as Array<{ name: string }>;
+  if (!wandaCols.some(col => col.name === 'env_creds')) {
+    db.exec("ALTER TABLE wanda_presets ADD COLUMN env_creds TEXT NOT NULL DEFAULT ''");
   }
   const listLoginUrls = () => db.prepare('SELECT id,name,env,user_type AS userType,url FROM login_urls ORDER BY rowid').all() as LoginUrl[];
   return {
@@ -208,11 +212,11 @@ export function createStore(path: string) {
     },
     listWandaPresets(): WandaPresetItem[] {
       const rows = db
-        .prepare('SELECT id, name, env, custom_url AS customUrl, method, appid, apiname, appkey, body_type AS bodyType, body_json AS bodyJson, query_params AS queryParams, form_params AS formParams, headers, updated_at AS updatedAt FROM wanda_presets ORDER BY updated_at DESC, rowid DESC')
+        .prepare('SELECT id, name, env, custom_url AS customUrl, method, appid, apiname, appkey, body_type AS bodyType, body_json AS bodyJson, query_params AS queryParams, form_params AS formParams, headers, env_creds AS envCreds, updated_at AS updatedAt FROM wanda_presets ORDER BY updated_at DESC, rowid DESC')
         .all() as Array<{
           id: string; name: string; env: 'test' | 'production'; customUrl: string; method: 'POST' | 'GET';
           appid: string; apiname: string; appkey: string; bodyType: 'none' | 'json' | 'form'; bodyJson: string;
-          queryParams: string; formParams: string; headers: string; updatedAt: number;
+          queryParams: string; formParams: string; headers: string; envCreds: string; updatedAt: number;
         }>;
       const parseList = (raw: string): WandaKvItem[] => {
         try {
@@ -222,45 +226,88 @@ export function createStore(path: string) {
           return [];
         }
       };
-      return rows.map(r => ({
-        id: r.id,
-        name: r.name,
-        env: r.env,
-        customUrl: r.customUrl,
-        method: r.method,
-        appid: r.appid,
-        apiname: r.apiname,
-        appkey: r.appkey,
-        bodyType: r.bodyType,
-        bodyJson: r.bodyJson,
-        queryParams: parseList(r.queryParams),
-        formParams: parseList(r.formParams),
-        headers: parseList(r.headers),
-        updatedAt: r.updatedAt,
-      }));
+      const emptyCreds = (): WandaCreds => ({ appid: '', apiname: '', appkey: '' });
+      const parseEnvCreds = (r: { env: 'test' | 'production'; appid: string; apiname: string; appkey: string; envCreds: string }): WandaEnvCreds => {
+        if (r.envCreds) {
+          try {
+            const p = JSON.parse(r.envCreds) as Partial<WandaEnvCreds>;
+            return {
+              test: { appid: String(p.test?.appid ?? ''), apiname: String(p.test?.apiname ?? ''), appkey: String(p.test?.appkey ?? '') },
+              production: { appid: String(p.production?.appid ?? ''), apiname: String(p.production?.apiname ?? ''), appkey: String(p.production?.appkey ?? '') },
+            };
+          } catch {
+            // fallback to legacy single-env columns
+          }
+        }
+        return {
+          test: r.env === 'test' ? { appid: r.appid, apiname: r.apiname, appkey: r.appkey } : emptyCreds(),
+          production: r.env === 'production' ? { appid: r.appid, apiname: r.apiname, appkey: r.appkey } : emptyCreds(),
+        };
+      };
+      return rows.map(r => {
+        const envCreds = parseEnvCreds(r);
+        const cur = envCreds[r.env];
+        return {
+          id: r.id,
+          name: r.name,
+          env: r.env,
+          customUrl: r.customUrl,
+          method: r.method,
+          appid: cur.appid,
+          apiname: cur.apiname,
+          appkey: cur.appkey,
+          envCreds,
+          bodyType: r.bodyType,
+          bodyJson: r.bodyJson,
+          queryParams: parseList(r.queryParams),
+          formParams: parseList(r.formParams),
+          headers: parseList(r.headers),
+          updatedAt: r.updatedAt,
+        };
+      });
     },
     saveWandaPreset(input: WandaPresetInput, id: string = randomUUID()): WandaPresetItem {
       const updatedAt = Date.now();
-      const cleanedAppkey = input.appkey.replace(/[-－—–\s]+/g, '');
+      const cleanCreds = (c?: Partial<WandaCreds>): WandaCreds => ({
+        appid: String(c?.appid ?? '').trim(),
+        apiname: String(c?.apiname ?? '').trim(),
+        appkey: String(c?.appkey ?? '').replace(/[-－—–\s]+/g, ''),
+      });
+      const envCreds: WandaEnvCreds = input.envCreds
+        ? { test: cleanCreds(input.envCreds.test), production: cleanCreds(input.envCreds.production) }
+        : {
+            test: input.env === 'test' ? cleanCreds(input) : { appid: '', apiname: '', appkey: '' },
+            production: input.env === 'production' ? cleanCreds(input) : { appid: '', apiname: '', appkey: '' },
+          };
+      const cur = envCreds[input.env];
       db.prepare(
-        'INSERT INTO wanda_presets (id, name, env, custom_url, method, appid, apiname, appkey, body_type, body_json, query_params, form_params, headers, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, env=excluded.env, custom_url=excluded.custom_url, method=excluded.method, appid=excluded.appid, apiname=excluded.apiname, appkey=excluded.appkey, body_type=excluded.body_type, body_json=excluded.body_json, query_params=excluded.query_params, form_params=excluded.form_params, headers=excluded.headers, updated_at=excluded.updated_at',
+        'INSERT INTO wanda_presets (id, name, env, custom_url, method, appid, apiname, appkey, body_type, body_json, query_params, form_params, headers, env_creds, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, env=excluded.env, custom_url=excluded.custom_url, method=excluded.method, appid=excluded.appid, apiname=excluded.apiname, appkey=excluded.appkey, body_type=excluded.body_type, body_json=excluded.body_json, query_params=excluded.query_params, form_params=excluded.form_params, headers=excluded.headers, env_creds=excluded.env_creds, updated_at=excluded.updated_at',
       ).run(
         id,
         input.name,
         input.env,
         input.customUrl,
         input.method,
-        input.appid,
-        input.apiname,
-        cleanedAppkey,
+        cur.appid,
+        cur.apiname,
+        cur.appkey,
         input.bodyType,
         input.bodyJson,
         JSON.stringify(input.queryParams),
         JSON.stringify(input.formParams),
         JSON.stringify(input.headers),
+        JSON.stringify(envCreds),
         updatedAt,
       );
-      return { ...input, appkey: cleanedAppkey, id, updatedAt };
+      return {
+        ...input,
+        appid: cur.appid,
+        apiname: cur.apiname,
+        appkey: cur.appkey,
+        envCreds,
+        id,
+        updatedAt,
+      };
     },
     removeWandaPreset(id: string) {
       if (!db.prepare('DELETE FROM wanda_presets WHERE id=?').run(id).changes) {

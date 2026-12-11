@@ -30,6 +30,8 @@ import {
 import type {
   GatewayEnv,
   PublicWandaGateway,
+  WandaCreds,
+  WandaEnvCreds,
   WandaInvokeResult,
   WandaKvItem,
   WandaPresetInput,
@@ -38,10 +40,14 @@ import type {
 import { api, errorMessage } from './api.ts';
 import { ErrorState } from './components.tsx';
 
-type EditorState = WandaPresetInput & { id: string | null };
+type EditorState = Omit<WandaPresetInput, 'envCreds'> & { id: string | null; envCreds: WandaEnvCreds };
 
 function cleanAppKey(raw: string): string {
   return raw.replace(/[-－—–\s]+/g, '');
+}
+
+function emptyCreds(): WandaCreds {
+  return { appid: '', apiname: '', appkey: '' };
 }
 
 function emptyEditor(): EditorState {
@@ -54,6 +60,7 @@ function emptyEditor(): EditorState {
     appid: '',
     apiname: '',
     appkey: '',
+    envCreds: { test: emptyCreds(), production: emptyCreds() },
     bodyType: 'json',
     bodyJson: '',
     queryParams: [],
@@ -183,15 +190,20 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
   }
 
   function selectPreset(item: WandaPresetItem) {
+    const envCreds: WandaEnvCreds = item.envCreds || {
+      test: item.env === 'test' ? { appid: item.appid, apiname: item.apiname, appkey: item.appkey } : emptyCreds(),
+      production: item.env === 'production' ? { appid: item.appid, apiname: item.apiname, appkey: item.appkey } : emptyCreds(),
+    };
     setEditor({
       id: item.id,
       name: item.name,
       env: item.env,
       customUrl: item.customUrl,
       method: item.method,
-      appid: item.appid,
-      apiname: item.apiname,
-      appkey: item.appkey,
+      appid: envCreds[item.env].appid,
+      apiname: envCreds[item.env].apiname,
+      appkey: envCreds[item.env].appkey,
+      envCreds: { test: { ...envCreds.test }, production: { ...envCreds.production } },
       bodyType: item.bodyType,
       bodyJson: item.bodyJson,
       queryParams: item.queryParams || [],
@@ -216,32 +228,62 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
     const q = search.trim().toLowerCase();
     if (!q) return presets;
     return presets.filter(
-      p => p.name.toLowerCase().includes(q) || p.apiname.toLowerCase().includes(q) || p.appid.toLowerCase().includes(q),
+      p =>
+        p.name.toLowerCase().includes(q) ||
+        p.apiname.toLowerCase().includes(q) ||
+        p.appid.toLowerCase().includes(q) ||
+        (p.envCreds?.test.apiname || '').toLowerCase().includes(q) ||
+        (p.envCreds?.production.apiname || '').toLowerCase().includes(q),
     );
   }, [presets, search]);
 
-  const cleanedKey = cleanAppKey(editor.appkey);
-  const keyHadDashes = editor.appkey !== cleanedKey;
+  const curCreds = editor.envCreds[editor.env];
+  function updateCurCreds(patch: Partial<WandaCreds>) {
+    setEditor(prev => ({
+      ...prev,
+      envCreds: {
+        ...prev.envCreds,
+        [prev.env]: { ...prev.envCreds[prev.env], ...patch },
+      },
+    }));
+  }
+
+  const cleanedKey = cleanAppKey(curCreds.appkey);
+  const keyHadDashes = curCreds.appkey !== cleanedKey;
   const keyByteLen = useMemo(() => new TextEncoder().encode(cleanedKey).length, [cleanedKey]);
   const keyLenValid = keyByteLen === 0 || [16, 24, 32].includes(keyByteLen);
   const configuredBaseUrl = gateway?.[editor.env]?.baseUrl || '';
 
   async function handleSave(asNew = false) {
-    const name = editor.name.trim() || editor.apiname.trim();
+    const name = editor.name.trim() || curCreds.apiname.trim() || editor.envCreds.test.apiname.trim() || editor.envCreds.production.apiname.trim();
     if (!name) {
       message.warning('请先填写接口名称或 apiname');
       return;
     }
     setSaving(true);
     try {
+      const nextEnvCreds: WandaEnvCreds = {
+        test: {
+          appid: editor.envCreds.test.appid.trim(),
+          apiname: editor.envCreds.test.apiname.trim(),
+          appkey: cleanAppKey(editor.envCreds.test.appkey),
+        },
+        production: {
+          appid: editor.envCreds.production.appid.trim(),
+          apiname: editor.envCreds.production.apiname.trim(),
+          appkey: cleanAppKey(editor.envCreds.production.appkey),
+        },
+      };
+      const activeCreds = nextEnvCreds[editor.env];
       const payload: WandaPresetInput = {
         name,
         env: editor.env,
         customUrl: '',
         method: editor.method,
-        appid: editor.appid.trim(),
-        apiname: editor.apiname.trim(),
-        appkey: cleanedKey,
+        appid: activeCreds.appid,
+        apiname: activeCreds.apiname,
+        appkey: activeCreds.appkey,
+        envCreds: nextEnvCreds,
         bodyType: editor.bodyType,
         bodyJson: editor.bodyJson,
         queryParams: editor.queryParams.filter(r => r.key.trim() || r.value.trim()),
@@ -252,7 +294,7 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
         editor.id && !asNew
           ? await api<WandaPresetItem>(`/wanda/presets/${encodeURIComponent(editor.id)}`, payload, { method: 'PUT' })
           : await api<WandaPresetItem>('/wanda/presets', payload);
-      setEditor(prev => ({ ...prev, id: saved.id, name: saved.name, appkey: saved.appkey }));
+      setEditor(prev => ({ ...prev, id: saved.id, name: saved.name, envCreds: saved.envCreds }));
       await loadPresets();
       message.success(editor.id && !asNew ? '已保存' : '已另存为新接口');
     } catch (err) {
@@ -274,8 +316,8 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
   }
 
   async function handleSend() {
-    if (!editor.appid.trim() || !editor.apiname.trim() || !cleanedKey) {
-      message.warning('请完整填写 appid、apiname 和 appkey');
+    if (!curCreds.appid.trim() || !curCreds.apiname.trim() || !cleanedKey) {
+      message.warning(`请完整填写${editor.env === 'production' ? '生产' : '测试'}环环境的 appid、apiname 和 appkey`);
       return;
     }
     if (![16, 24, 32].includes(keyByteLen)) {
@@ -296,8 +338,8 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
           env: editor.env,
           customUrl: '',
           method: editor.method,
-          appid: editor.appid.trim(),
-          apiname: editor.apiname.trim(),
+          appid: curCreds.appid.trim(),
+          apiname: curCreds.apiname.trim(),
           appkey: cleanedKey,
           bodyType: editor.method === 'GET' ? 'none' : editor.bodyType,
           bodyJson: editor.bodyJson,
@@ -384,16 +426,17 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                   >
                     <div className="wanda-preset-top">
                       <span className="wanda-preset-name" title={item.name}>{item.name}</span>
-                      <Tag
-                        bordered={false}
-                        color={item.env === 'production' ? 'green' : 'blue'}
-                        style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}
-                      >
-                        {item.env === 'production' ? '生产' : '测试'}
-                      </Tag>
+                      <Space size={3}>
+                        {(item.envCreds?.test.appid || item.envCreds?.test.apiname) && (
+                          <Tag bordered={false} color="blue" style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>测试</Tag>
+                        )}
+                        {(item.envCreds?.production.appid || item.envCreds?.production.apiname) && (
+                          <Tag bordered={false} color="green" style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>生产</Tag>
+                        )}
+                      </Space>
                     </div>
                     <div className="wanda-preset-sub">
-                      <span className="mono" title={item.apiname}>{item.apiname || '未填 apiname'}</span>
+                      <span className="mono" title={item.apiname || item.envCreds?.test.apiname || item.envCreds?.production.apiname}>{item.apiname || item.envCreds?.test.apiname || item.envCreds?.production.apiname || '未填 apiname'}</span>
                       <Popconfirm
                         title="确定删除这条接口配置？"
                         okText="删除"
@@ -475,8 +518,8 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                 <Input
                   className="mono"
                   placeholder="应用标识"
-                  value={editor.appid}
-                  onChange={e => setEditor(prev => ({ ...prev, appid: e.target.value }))}
+                  value={curCreds.appid}
+                  onChange={e => updateCurCreds({ appid: e.target.value })}
                 />
               </div>
               <div className="wanda-cred-row">
@@ -484,8 +527,8 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                 <Input
                   className="mono"
                   placeholder="接口名称"
-                  value={editor.apiname}
-                  onChange={e => setEditor(prev => ({ ...prev, apiname: e.target.value }))}
+                  value={curCreds.apiname}
+                  onChange={e => updateCurCreds({ apiname: e.target.value })}
                 />
               </div>
               <div className="wanda-cred-row">
@@ -494,9 +537,9 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                   <Input
                     className="mono"
                     placeholder="签名密钥（自动去横杠）"
-                    value={editor.appkey}
+                    value={curCreds.appkey}
                     status={!keyLenValid ? 'warning' : undefined}
-                    onChange={e => setEditor(prev => ({ ...prev, appkey: e.target.value }))}
+                    onChange={e => updateCurCreds({ appkey: e.target.value })}
                   />
                   {(keyHadDashes || !keyLenValid) && (
                     <div className="wanda-key-hint" style={{ color: keyLenValid ? '#255fd0' : '#d97706' }}>

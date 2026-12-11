@@ -98,9 +98,13 @@ test('store persists, updates, and deletes wanda presets with cleaned appkey', (
       env: 'test',
       customUrl: '',
       method: 'POST',
-      appid: 'a1',
-      apiname: 'yb.query',
+      appid: 'test-a1',
+      apiname: 'yb.query.test',
       appkey: '1234-5678-90ab-cdef',
+      envCreds: {
+        test: { appid: 'test-a1', apiname: 'yb.query.test', appkey: '1234-5678-90ab-cdef' },
+        production: { appid: 'prod-a1', apiname: 'yb.query.prod', appkey: 'abcd-ef01-2345-6789' },
+      },
       bodyType: 'json',
       bodyJson: '{}',
       queryParams: [],
@@ -108,6 +112,9 @@ test('store persists, updates, and deletes wanda presets with cleaned appkey', (
       headers: [],
     });
     assert.equal(saved.appkey, '1234567890abcdef');
+    assert.equal(saved.envCreds.test.appid, 'test-a1');
+    assert.equal(saved.envCreds.production.appid, 'prod-a1');
+    assert.equal(saved.envCreds.production.appkey, 'abcdef0123456789');
     assert.equal(store.listWandaPresets().length, 1);
 
     const updated = store.saveWandaPreset({ ...saved, name: '医保参保查询V2' }, saved.id);
