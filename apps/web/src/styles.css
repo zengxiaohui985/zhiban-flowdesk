@@ -556,7 +556,8 @@ h1, h2, h3, p { margin: 0; }
 .wanda-workspace { display: flex; flex-direction: column; min-width: 0; }
 .wanda-name-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 18px; border-bottom: 1px solid #edf1f7; }
 .wanda-name-input { font-weight: 600; font-size: 15px; padding-left: 0; max-width: 440px; }
-.wanda-request-section { padding: 14px 18px 8px; border-bottom: 1px solid #edf1f7; }
+.wanda-request-section { padding: 14px 18px 14px; border-bottom: 1px solid #edf1f7; }
+.wanda-submit-bar { margin-top: 12px; display: flex; justify-content: flex-start; }
 .wanda-request-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .wanda-creds-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
 .wanda-prefix { font-size: 12px; color: #64748b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding-right: 4px; }

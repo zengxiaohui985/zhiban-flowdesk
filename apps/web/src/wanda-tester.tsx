@@ -237,7 +237,7 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
       const payload: WandaPresetInput = {
         name,
         env: editor.env,
-        customUrl: editor.customUrl.trim(),
+        customUrl: '',
         method: editor.method,
         appid: editor.appid.trim(),
         apiname: editor.apiname.trim(),
@@ -294,7 +294,7 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
         '/wanda/invoke',
         {
           env: editor.env,
-          customUrl: editor.customUrl.trim(),
+          customUrl: '',
           method: editor.method,
           appid: editor.appid.trim(),
           apiname: editor.apiname.trim(),
@@ -442,45 +442,31 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
             </Space>
           </div>
 
-          {/* 2. 主请求栏 + 三要素 */}
+          {/* 2. 环境、请求方式与三要素 */}
           <div className="wanda-request-section">
             <div className="wanda-request-bar">
               <Segmented
                 value={editor.env}
                 onChange={v => setEditor(prev => ({ ...prev, env: v as GatewayEnv }))}
                 options={[
-                  { label: '测试', value: 'test' },
-                  { label: '生产', value: 'production' },
+                  { label: '测试环境', value: 'test' },
+                  { label: '生产环境', value: 'production' },
                 ]}
               />
               <Select
                 value={editor.method}
                 onChange={v => setEditor(prev => ({ ...prev, method: v }))}
-                style={{ width: 86 }}
+                style={{ width: 88 }}
                 options={[
                   { label: 'POST', value: 'POST' },
                   { label: 'GET', value: 'GET' },
                 ]}
               />
-              <Input
-                allowClear
-                value={editor.customUrl}
-                onChange={e => setEditor(prev => ({ ...prev, customUrl: e.target.value }))}
-                placeholder={
-                  configuredBaseUrl
-                    ? `默认使用连接配置：${configuredBaseUrl}（如需临时覆盖可直接输入）`
-                    : '未在连接配置填写网关地址，可直接输入完整网关 URL'
-                }
-                style={{ flex: 1, minWidth: 180 }}
-              />
-              <Button
-                type="primary"
-                icon={<SendOutlined aria-hidden />}
-                loading={sending}
-                onClick={() => void handleSend()}
-              >
-                发送验证
-              </Button>
+              {!configuredBaseUrl && (
+                <span style={{ fontSize: 12, color: '#d97706' }}>
+                  当前环境尚未在「连接配置」中填写万达中台地址
+                </span>
+              )}
             </div>
 
             <div className="wanda-creds-grid">
@@ -612,6 +598,16 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                 },
               ]}
             />
+            <div className="wanda-submit-bar">
+              <Button
+                type="primary"
+                icon={<SendOutlined aria-hidden />}
+                loading={sending}
+                onClick={() => void handleSend()}
+              >
+                发送验证
+              </Button>
+            </div>
           </div>
 
           {/* 4. 响应区（页签化，去掉折叠框套娃） */}
