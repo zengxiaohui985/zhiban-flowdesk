@@ -469,32 +469,41 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
               )}
             </div>
 
-            <div className="wanda-creds-grid">
-              <Input
-                prefix={<span className="wanda-prefix">appid</span>}
-                placeholder="应用标识"
-                value={editor.appid}
-                onChange={e => setEditor(prev => ({ ...prev, appid: e.target.value }))}
-              />
-              <Input
-                prefix={<span className="wanda-prefix">apiname</span>}
-                placeholder="接口名称"
-                value={editor.apiname}
-                onChange={e => setEditor(prev => ({ ...prev, apiname: e.target.value }))}
-              />
-              <div>
-                <Input.Password
-                  prefix={<span className="wanda-prefix">appkey</span>}
-                  placeholder="签名密钥（自动去横杠）"
-                  value={editor.appkey}
-                  status={!keyLenValid ? 'warning' : undefined}
-                  onChange={e => setEditor(prev => ({ ...prev, appkey: e.target.value }))}
+            <div className="wanda-creds-stack">
+              <div className="wanda-cred-row">
+                <span className="wanda-cred-label">appid</span>
+                <Input
+                  className="mono"
+                  placeholder="应用标识"
+                  value={editor.appid}
+                  onChange={e => setEditor(prev => ({ ...prev, appid: e.target.value }))}
                 />
-                {(keyHadDashes || !keyLenValid) && (
-                  <div className="wanda-key-hint" style={{ color: keyLenValid ? '#255fd0' : '#d97706' }}>
-                    {keyHadDashes ? `已自动去横杠 · ${keyByteLen} 位` : `当前 ${keyByteLen} 位，须为 16 / 24 / 32 位`}
-                  </div>
-                )}
+              </div>
+              <div className="wanda-cred-row">
+                <span className="wanda-cred-label">apiname</span>
+                <Input
+                  className="mono"
+                  placeholder="接口名称"
+                  value={editor.apiname}
+                  onChange={e => setEditor(prev => ({ ...prev, apiname: e.target.value }))}
+                />
+              </div>
+              <div className="wanda-cred-row">
+                <span className="wanda-cred-label">appkey</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Input
+                    className="mono"
+                    placeholder="签名密钥（自动去横杠）"
+                    value={editor.appkey}
+                    status={!keyLenValid ? 'warning' : undefined}
+                    onChange={e => setEditor(prev => ({ ...prev, appkey: e.target.value }))}
+                  />
+                  {(keyHadDashes || !keyLenValid) && (
+                    <div className="wanda-key-hint" style={{ color: keyLenValid ? '#255fd0' : '#d97706' }}>
+                      {keyHadDashes ? `已自动去横杠 · ${keyByteLen} 位` : `当前 ${keyByteLen} 位，须为 16 / 24 / 32 位`}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
