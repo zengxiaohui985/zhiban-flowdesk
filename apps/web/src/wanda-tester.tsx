@@ -14,16 +14,17 @@ import {
   Badge,
   Button,
   Checkbox,
-  Collapse,
   Empty,
   Input,
   Popconfirm,
+  Radio,
   Segmented,
   Select,
   Space,
   Spin,
   Tabs,
   Tag,
+  Tooltip,
   message,
 } from 'antd';
 import type {
@@ -35,7 +36,7 @@ import type {
   WandaPresetItem,
 } from '@zhiban/contracts';
 import { api, errorMessage } from './api.ts';
-import { ErrorState, Section } from './components.tsx';
+import { ErrorState } from './components.tsx';
 
 type EditorState = WandaPresetInput & { id: string | null };
 
@@ -128,8 +129,14 @@ function KvEditor({
           ))}
         </div>
       )}
-      <Button size="small" type="dashed" icon={<PlusOutlined aria-hidden />} onClick={add} style={{ marginTop: rows.length > 0 ? 8 : 0 }}>
-        添加一行
+      <Button
+        size="small"
+        type="dashed"
+        icon={<PlusOutlined aria-hidden />}
+        onClick={add}
+        style={{ marginTop: rows.length > 0 ? 8 : 0 }}
+      >
+        添加参数
       </Button>
     </div>
   );
@@ -140,8 +147,8 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
   const [listLoading, setListLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [editor, setEditor] = useState<EditorState>(emptyEditor);
-  const [showCustomUrl, setShowCustomUrl] = useState(false);
-  const [paramTab, setParamTab] = useState<'body' | 'form' | 'query' | 'header'>('body');
+  const [paramTab, setParamTab] = useState<'body' | 'query' | 'header'>('body');
+  const [respTab, setRespTab] = useState<'body' | 'request'>('body');
 
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
@@ -191,16 +198,16 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
       formParams: item.formParams || [],
       headers: item.headers || [],
     });
-    setShowCustomUrl(Boolean(item.customUrl));
-    setParamTab(item.bodyType === 'form' ? 'form' : 'body');
+    setParamTab('body');
+    setRespTab('body');
     setInvokeError('');
     setResult(null);
   }
 
   function createNew() {
     setEditor(emptyEditor());
-    setShowCustomUrl(false);
     setParamTab('body');
+    setRespTab('body');
     setInvokeError('');
     setResult(null);
   }
@@ -217,7 +224,6 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
   const keyHadDashes = editor.appkey !== cleanedKey;
   const keyByteLen = useMemo(() => new TextEncoder().encode(cleanedKey).length, [cleanedKey]);
   const keyLenValid = keyByteLen === 0 || [16, 24, 32].includes(keyByteLen);
-
   const configuredBaseUrl = gateway?.[editor.env]?.baseUrl || '';
 
   async function handleSave(asNew = false) {
@@ -231,7 +237,7 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
       const payload: WandaPresetInput = {
         name,
         env: editor.env,
-        customUrl: showCustomUrl ? editor.customUrl.trim() : '',
+        customUrl: editor.customUrl.trim(),
         method: editor.method,
         appid: editor.appid.trim(),
         apiname: editor.apiname.trim(),
@@ -248,7 +254,7 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
           : await api<WandaPresetItem>('/wanda/presets', payload);
       setEditor(prev => ({ ...prev, id: saved.id, name: saved.name, appkey: saved.appkey }));
       await loadPresets();
-      message.success(editor.id && !asNew ? '已更新保存' : '已永久保存');
+      message.success(editor.id && !asNew ? '已保存' : '已另存为新接口');
     } catch (err) {
       message.error(errorMessage(err));
     } finally {
@@ -282,12 +288,13 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
     setSending(true);
     setInvokeError('');
     setResult(null);
+    setRespTab('body');
     try {
       const res = await api<WandaInvokeResult>(
         '/wanda/invoke',
         {
           env: editor.env,
-          customUrl: showCustomUrl ? editor.customUrl.trim() : '',
+          customUrl: editor.customUrl.trim(),
           method: editor.method,
           appid: editor.appid.trim(),
           apiname: editor.apiname.trim(),
@@ -317,14 +324,14 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
       const formatted = JSON.stringify(JSON.parse(raw), null, 2);
       setEditor(prev => ({ ...prev, bodyJson: formatted, bodyType: 'json' }));
     } catch {
-      message.error('当前 Body 不是合法 JSON，无法格式化');
+      message.error('当前 JSON 格式不正确，无法格式化');
     }
   }
 
-  async function copyText(text: string, label = '已复制') {
+  async function copyText(text: string) {
     try {
       await navigator.clipboard.writeText(text);
-      message.success(label);
+      message.success('已复制');
     } catch {
       message.error('复制失败，请手动选中复制');
     }
@@ -333,6 +340,9 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
   const queryCount = editor.queryParams.filter(r => r.enabled !== false && r.key.trim()).length;
   const formCount = editor.formParams.filter(r => r.enabled !== false && r.key.trim()).length;
   const headerCount = editor.headers.filter(r => r.enabled !== false && r.key.trim()).length;
+  const hasBody =
+    editor.method === 'POST' &&
+    ((editor.bodyType === 'json' && Boolean(editor.bodyJson.trim())) || (editor.bodyType === 'form' && formCount > 0));
   const mime = (result?.contentType || '').split(';')[0].trim().toLowerCase();
 
   return (
@@ -340,29 +350,29 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
       <div className="page-title">
         <div>
           <h1>中台接口验证</h1>
-          <p className="muted">填写万达中台三要素和入参即可发起验证，自动去横杠计算签名，支持永久保存常用接口</p>
         </div>
       </div>
 
-      <div className="wanda-layout">
+      <div className="wanda-shell">
         <aside className="wanda-sidebar">
           <div className="wanda-sidebar-head">
             <Input
               size="small"
               allowClear
-              placeholder="搜索已保存接口"
+              placeholder="搜索接口"
               value={search}
               onChange={e => setSearch(e.target.value)}
             />
-            <Button size="small" type="primary" icon={<PlusOutlined aria-hidden />} onClick={createNew}>
-              新建
-            </Button>
+            <Tooltip title="新建接口">
+              <Button size="small" type="primary" icon={<PlusOutlined aria-hidden />} onClick={createNew} />
+            </Tooltip>
           </div>
+
           <div className="wanda-preset-list">
             {listLoading ? (
               <div style={{ padding: 24, textAlign: 'center' }}><Spin size="small" /></div>
             ) : filteredPresets.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={search ? '无匹配接口' : '暂无保存的接口'} />
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={search ? '无匹配接口' : '暂无已保存接口'} />
             ) : (
               filteredPresets.map(item => {
                 const active = editor.id === item.id;
@@ -374,7 +384,11 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                   >
                     <div className="wanda-preset-top">
                       <span className="wanda-preset-name" title={item.name}>{item.name}</span>
-                      <Tag color={item.env === 'production' ? 'green' : 'blue'} style={{ margin: 0, fontSize: 10 }}>
+                      <Tag
+                        bordered={false}
+                        color={item.env === 'production' ? 'green' : 'blue'}
+                        style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}
+                      >
                         {item.env === 'production' ? '生产' : '测试'}
                       </Tag>
                     </div>
@@ -406,188 +420,162 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
           </div>
         </aside>
 
-        <div className="wanda-main">
-          <Section
-            title={
-              <Input
-                variant="borderless"
-                placeholder="输入接口名称（方便永久保存，例如：医保参保查询）"
-                value={editor.name}
-                onChange={e => setEditor(prev => ({ ...prev, name: e.target.value }))}
-                style={{ fontWeight: 600, fontSize: 15, paddingLeft: 0, maxWidth: 420 }}
+        <div className="wanda-workspace">
+          {/* 1. 轻量名称与保存条 */}
+          <div className="wanda-name-bar">
+            <Input
+              variant="borderless"
+              placeholder="未命名接口（填写名称便于永久保存）"
+              value={editor.name}
+              onChange={e => setEditor(prev => ({ ...prev, name: e.target.value }))}
+              className="wanda-name-input"
+            />
+            <Space size={6}>
+              <Button size="small" icon={<SaveOutlined aria-hidden />} loading={saving} onClick={() => void handleSave(false)}>
+                保存
+              </Button>
+              {editor.id && (
+                <Button size="small" loading={saving} onClick={() => void handleSave(true)}>
+                  另存为
+                </Button>
+              )}
+            </Space>
+          </div>
+
+          {/* 2. 主请求栏 + 三要素 */}
+          <div className="wanda-request-section">
+            <div className="wanda-request-bar">
+              <Segmented
+                value={editor.env}
+                onChange={v => setEditor(prev => ({ ...prev, env: v as GatewayEnv }))}
+                options={[
+                  { label: '测试', value: 'test' },
+                  { label: '生产', value: 'production' },
+                ]}
               />
-            }
-            extra={
-              <Space>
-                <Button icon={<SaveOutlined aria-hidden />} loading={saving} onClick={() => void handleSave(false)}>
-                  {editor.id ? '保存修改' : '永久保存'}
-                </Button>
-                {editor.id && (
-                  <Button loading={saving} onClick={() => void handleSave(true)}>
-                    另存为
-                  </Button>
-                )}
-                <Button
-                  type="primary"
-                  icon={<SendOutlined aria-hidden />}
-                  loading={sending}
-                  onClick={() => void handleSend()}
-                >
-                  发送验证
-                </Button>
-              </Space>
-            }
-          >
-            <div className="wanda-env-row">
-              <Space wrap>
-                <Segmented
-                  value={editor.env}
-                  onChange={v => setEditor(prev => ({ ...prev, env: v as GatewayEnv }))}
-                  options={[
-                    { label: '测试环境', value: 'test' },
-                    { label: '生产环境', value: 'production' },
-                  ]}
-                />
-                <Select
-                  value={editor.method}
-                  onChange={v => setEditor(prev => ({ ...prev, method: v }))}
-                  style={{ width: 92 }}
-                  options={[
-                    { label: 'POST', value: 'POST' },
-                    { label: 'GET', value: 'GET' },
-                  ]}
-                />
-                <span className="muted" style={{ fontSize: 12 }}>
-                  {showCustomUrl
-                    ? '使用下方自定义地址'
-                    : configuredBaseUrl
-                      ? `网关：${configuredBaseUrl}`
-                      : '当前环境未在连接配置中填写网关地址'}
-                </span>
-              </Space>
-              <Button type="link" size="small" onClick={() => setShowCustomUrl(v => !v)}>
-                {showCustomUrl ? '使用连接配置地址' : '自定义网关地址'}
+              <Select
+                value={editor.method}
+                onChange={v => setEditor(prev => ({ ...prev, method: v }))}
+                style={{ width: 86 }}
+                options={[
+                  { label: 'POST', value: 'POST' },
+                  { label: 'GET', value: 'GET' },
+                ]}
+              />
+              <Input
+                allowClear
+                value={editor.customUrl}
+                onChange={e => setEditor(prev => ({ ...prev, customUrl: e.target.value }))}
+                placeholder={
+                  configuredBaseUrl
+                    ? `默认使用连接配置：${configuredBaseUrl}（如需临时覆盖可直接输入）`
+                    : '未在连接配置填写网关地址，可直接输入完整网关 URL'
+                }
+                style={{ flex: 1, minWidth: 180 }}
+              />
+              <Button
+                type="primary"
+                icon={<SendOutlined aria-hidden />}
+                loading={sending}
+                onClick={() => void handleSend()}
+              >
+                发送验证
               </Button>
             </div>
 
-            {showCustomUrl && (
-              <Input
-                style={{ marginBottom: 12 }}
-                placeholder="例如：https://xxx.sh.gov.cn/clientgateway/"
-                value={editor.customUrl}
-                onChange={e => setEditor(prev => ({ ...prev, customUrl: e.target.value }))}
-              />
-            )}
-
             <div className="wanda-creds-grid">
+              <Input
+                prefix={<span className="wanda-prefix">appid</span>}
+                placeholder="应用标识"
+                value={editor.appid}
+                onChange={e => setEditor(prev => ({ ...prev, appid: e.target.value }))}
+              />
+              <Input
+                prefix={<span className="wanda-prefix">apiname</span>}
+                placeholder="接口名称"
+                value={editor.apiname}
+                onChange={e => setEditor(prev => ({ ...prev, apiname: e.target.value }))}
+              />
               <div>
-                <div className="wanda-field-label">appid</div>
-                <Input
-                  placeholder="应用标识 appid"
-                  value={editor.appid}
-                  onChange={e => setEditor(prev => ({ ...prev, appid: e.target.value }))}
-                />
-              </div>
-              <div>
-                <div className="wanda-field-label">apiname</div>
-                <Input
-                  placeholder="接口名称 apiname"
-                  value={editor.apiname}
-                  onChange={e => setEditor(prev => ({ ...prev, apiname: e.target.value }))}
-                />
-              </div>
-              <div>
-                <div className="wanda-field-label">appkey</div>
                 <Input.Password
-                  placeholder="签名密钥（自动去除横杠）"
+                  prefix={<span className="wanda-prefix">appkey</span>}
+                  placeholder="签名密钥（自动去横杠）"
                   value={editor.appkey}
                   status={!keyLenValid ? 'warning' : undefined}
                   onChange={e => setEditor(prev => ({ ...prev, appkey: e.target.value }))}
                 />
                 {(keyHadDashes || !keyLenValid) && (
                   <div className="wanda-key-hint" style={{ color: keyLenValid ? '#255fd0' : '#d97706' }}>
-                    {keyHadDashes ? `已自动去除横杠 · 有效长度 ${keyByteLen} 位` : `当前 ${keyByteLen} 位，签名密钥须为 16 / 24 / 32 位`}
+                    {keyHadDashes ? `已自动去横杠 · ${keyByteLen} 位` : `当前 ${keyByteLen} 位，须为 16 / 24 / 32 位`}
                   </div>
                 )}
               </div>
             </div>
 
+            {/* 3. 入参区（精简为 3 个页签） */}
             <Tabs
+              size="small"
               activeKey={paramTab}
               onChange={k => setParamTab(k as typeof paramTab)}
-              tabBarExtraContent={
-                editor.method === 'POST' ? (
-                  <Space size={6}>
-                    <span className="muted" style={{ fontSize: 12 }}>请求体：</span>
-                    <Segmented
-                      size="small"
-                      value={editor.bodyType}
-                      onChange={v => {
-                        const next = v as EditorState['bodyType'];
-                        setEditor(prev => ({ ...prev, bodyType: next }));
-                        if (next === 'json') setParamTab('body');
-                        if (next === 'form') setParamTab('form');
-                      }}
-                      options={[
-                        { label: 'JSON', value: 'json' },
-                        { label: 'Form', value: 'form' },
-                        { label: '无', value: 'none' },
-                      ]}
-                    />
-                  </Space>
-                ) : (
-                  <span className="muted" style={{ fontSize: 12 }}>GET 请求仅发送 Query 与 Header</span>
-                )
-              }
               items={[
                 {
                   key: 'body',
                   label: (
                     <Space size={4}>
-                      <span>Body (JSON)</span>
-                      {editor.method === 'POST' && editor.bodyType === 'json' && editor.bodyJson.trim() ? <Badge status="processing" /> : null}
+                      <span>Body</span>
+                      {hasBody && <Badge status="processing" />}
                     </Space>
                   ),
-                  children: (
-                    <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-                        <span className="muted" style={{ fontSize: 12 }}>直接粘贴 JSON 请求报文（空内容默认发送 {'{}'}）</span>
-                        <Space size={4}>
-                          <Button size="small" icon={<FormatPainterOutlined aria-hidden />} onClick={formatBodyJson}>
-                            格式化
-                          </Button>
-                          {editor.bodyJson && (
-                            <Button size="small" onClick={() => setEditor(prev => ({ ...prev, bodyJson: '' }))}>
-                              清空
-                            </Button>
-                          )}
-                        </Space>
+                  children:
+                    editor.method === 'GET' ? (
+                      <div className="muted" style={{ fontSize: 12, padding: '8px 0' }}>
+                        GET 请求不发送 Body，请切换到 Query 或 Header 填写参数
                       </div>
-                      <Input.TextArea
-                        className="mono"
-                        autoSize={{ minRows: 5, maxRows: 14 }}
-                        placeholder='例如：{"zjhm": "310101199001010011", "xm": "张三"}'
-                        value={editor.bodyJson}
-                        onChange={e => setEditor(prev => ({ ...prev, bodyJson: e.target.value, bodyType: 'json' }))}
-                      />
-                    </div>
-                  ),
-                },
-                {
-                  key: 'form',
-                  label: (
-                    <Space size={4}>
-                      <span>Form</span>
-                      {formCount > 0 && <Badge count={formCount} size="small" />}
-                    </Space>
-                  ),
-                  children: (
-                    <KvEditor
-                      rows={editor.formParams}
-                      onChange={rows => setEditor(prev => ({ ...prev, formParams: rows, bodyType: 'form' }))}
-                      hint="以 application/x-www-form-urlencoded 表单形式发送（勾选生效）"
-                    />
-                  ),
+                    ) : (
+                      <div>
+                        <div className="wanda-body-toolbar">
+                          <Radio.Group
+                            size="small"
+                            value={editor.bodyType}
+                            onChange={e => setEditor(prev => ({ ...prev, bodyType: e.target.value }))}
+                            options={[
+                              { label: 'JSON', value: 'json' },
+                              { label: 'Form 表单', value: 'form' },
+                              { label: '无', value: 'none' },
+                            ]}
+                          />
+                          {editor.bodyType === 'json' && (
+                            <Space size={4}>
+                              <Button size="small" type="text" icon={<FormatPainterOutlined aria-hidden />} onClick={formatBodyJson}>
+                                格式化
+                              </Button>
+                              {editor.bodyJson && (
+                                <Button size="small" type="text" onClick={() => setEditor(prev => ({ ...prev, bodyJson: '' }))}>
+                                  清空
+                                </Button>
+                              )}
+                            </Space>
+                          )}
+                        </div>
+
+                        {editor.bodyType === 'json' ? (
+                          <Input.TextArea
+                            className="mono"
+                            autoSize={{ minRows: 5, maxRows: 12 }}
+                            placeholder='例如：{"zjhm": "310101199001010011", "xm": "张三"}（留空默认发送 {}）'
+                            value={editor.bodyJson}
+                            onChange={e => setEditor(prev => ({ ...prev, bodyJson: e.target.value }))}
+                          />
+                        ) : editor.bodyType === 'form' ? (
+                          <KvEditor
+                            rows={editor.formParams}
+                            onChange={rows => setEditor(prev => ({ ...prev, formParams: rows }))}
+                          />
+                        ) : (
+                          <div className="muted" style={{ fontSize: 12, padding: '8px 0' }}>本次请求不发送请求体</div>
+                        )}
+                      </div>
+                    ),
                 },
                 {
                   key: 'query',
@@ -601,7 +589,6 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                     <KvEditor
                       rows={editor.queryParams}
                       onChange={rows => setEditor(prev => ({ ...prev, queryParams: rows }))}
-                      hint="拼接在网关 URL 后的查询参数"
                     />
                   ),
                 },
@@ -619,103 +606,108 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                       onChange={rows => setEditor(prev => ({ ...prev, headers: rows }))}
                       keyPlaceholder="请求头名"
                       valuePlaceholder="请求头值"
-                      hint="appid、apiname、signature 已由系统自动生成注入，无需重复填写"
+                      hint="appid、apiname、signature 已自动生成注入，无需重复填写"
                     />
                   ),
                 },
               ]}
             />
-          </Section>
+          </div>
 
-          <Section
-            title="响应结果"
-            extra={
-              result && (
-                <Space wrap>
-                  <Tag color={result.status >= 200 && result.status < 300 ? 'green' : 'red'}>
-                    HTTP {result.status} {result.statusText}
-                  </Tag>
-                  <Tag>{result.elapsedMs} ms</Tag>
-                  <Tag>{formatBytes(result.size)}</Tag>
-                  {result.kind !== 'binary' && result.bodyText && (
-                    <Button size="small" icon={<CopyOutlined aria-hidden />} onClick={() => void copyText(result.bodyText || '')}>
-                      复制结果
-                    </Button>
-                  )}
-                  {result.kind === 'binary' && blobUrl && (
-                    <Button
-                      size="small"
-                      type="primary"
-                      icon={<DownloadOutlined aria-hidden />}
-                      href={blobUrl}
-                      download={result.filename || 'gateway-file'}
-                    >
-                      下载文件
-                    </Button>
-                  )}
-                </Space>
-              )
-            }
-          >
-            {sending ? (
-              <div style={{ padding: '36px 0', textAlign: 'center' }}>
-                <Spin />
-                <div className="muted" style={{ marginTop: 10 }}>正在调用万达中台接口…</div>
-              </div>
-            ) : invokeError ? (
-              <ErrorState message={invokeError} retry={() => void handleSend()} />
-            ) : !result ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="填写三要素与入参后，点击「发送验证」查看返回结果" />
-            ) : (
-              <div className="wanda-result-stack">
-                {result.kind === 'binary' ? (
-                  <div className="wanda-binary-box">
-                    <Alert
-                      type="info"
-                      showIcon
-                      icon={<FileOutlined />}
-                      title={`返回文件流：${result.filename || '未知文件'}（${mime || 'application/octet-stream'}，${formatBytes(result.size)}）`}
-                    />
-                    {mime.startsWith('image/') && blobUrl && (
-                      <div className="wanda-binary-preview">
-                        <img src={blobUrl} alt={result.filename || 'preview'} style={{ maxWidth: '100%', maxHeight: 460 }} />
-                      </div>
+          {/* 4. 响应区（页签化，去掉折叠框套娃） */}
+          <div className="wanda-response-section">
+            <Tabs
+              size="small"
+              activeKey={respTab}
+              onChange={k => setRespTab(k as typeof respTab)}
+              tabBarExtraContent={
+                result ? (
+                  <Space size={6} wrap>
+                    <Tag color={result.status >= 200 && result.status < 300 ? 'green' : 'red'} style={{ margin: 0 }}>
+                      {result.status} {result.statusText}
+                    </Tag>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      {result.elapsedMs} ms · {formatBytes(result.size)}
+                    </span>
+                    {result.kind !== 'binary' && result.bodyText && (
+                      <Button size="small" type="text" icon={<CopyOutlined aria-hidden />} onClick={() => void copyText(result.bodyText || '')}>
+                        复制
+                      </Button>
                     )}
-                    {mime === 'application/pdf' && blobUrl && (
-                      <div className="wanda-binary-preview">
-                        <iframe src={blobUrl} title={result.filename || 'PDF 预览'} style={{ width: '100%', height: 520, border: 0 }} />
-                      </div>
+                    {result.kind === 'binary' && blobUrl && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<DownloadOutlined aria-hidden />}
+                        href={blobUrl}
+                        download={result.filename || 'gateway-file'}
+                      >
+                        下载文件
+                      </Button>
                     )}
-                  </div>
-                ) : (
-                  <pre className="wanda-response-pre mono">{result.bodyText || '（空响应）'}</pre>
-                )}
-
-                <Collapse
-                  size="small"
-                  items={[
-                    {
-                      key: 'snapshot',
-                      label: '查看实际请求详情（含自动计算的 signature，便于排查）',
-                      children: (
-                        <div className="wanda-snapshot">
-                          <div><strong>请求地址：</strong><span className="mono">{result.requestSnapshot.method} {result.requestSnapshot.url}</span></div>
-                          <div style={{ marginTop: 8 }}><strong>请求头：</strong></div>
-                          <pre className="wanda-snapshot-pre mono">{JSON.stringify(result.requestSnapshot.headers, null, 2)}</pre>
-                          {result.requestSnapshot.bodyPreview && (
-                            <>
-                              <div style={{ marginTop: 8 }}><strong>请求体：</strong></div>
-                              <pre className="wanda-snapshot-pre mono">{result.requestSnapshot.bodyPreview}</pre>
-                            </>
-                          )}
+                  </Space>
+                ) : null
+              }
+              items={[
+                {
+                  key: 'body',
+                  label: '响应内容',
+                  children: sending ? (
+                    <div style={{ padding: '32px 0', textAlign: 'center' }}>
+                      <Spin />
+                      <div className="muted" style={{ marginTop: 10 }}>正在调用万达中台接口…</div>
+                    </div>
+                  ) : invokeError ? (
+                    <ErrorState message={invokeError} retry={() => void handleSend()} />
+                  ) : !result ? (
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="填写三要素与入参后点击「发送验证」" />
+                  ) : result.kind === 'binary' ? (
+                    <div className="wanda-binary-box">
+                      <Alert
+                        type="info"
+                        showIcon
+                        icon={<FileOutlined />}
+                        title={`文件流：${result.filename || '未知文件'}（${mime || 'application/octet-stream'}，${formatBytes(result.size)}）`}
+                      />
+                      {mime.startsWith('image/') && blobUrl && (
+                        <div className="wanda-binary-preview">
+                          <img src={blobUrl} alt={result.filename || 'preview'} style={{ maxWidth: '100%', maxHeight: 460 }} />
                         </div>
-                      ),
-                    },
-                  ]}
-                />
-              </div>
-            )}
-          </Section>
+                      )}
+                      {mime === 'application/pdf' && blobUrl && (
+                        <div className="wanda-binary-preview">
+                          <iframe src={blobUrl} title={result.filename || 'PDF 预览'} style={{ width: '100%', height: 520, border: 0 }} />
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <pre className="wanda-response-pre mono">{result.bodyText || '（空响应）'}</pre>
+                  ),
+                },
+                {
+                  key: 'request',
+                  label: '请求详情',
+                  disabled: !result,
+                  children: result ? (
+                    <div className="wanda-snapshot">
+                      <div>
+                        <strong>请求地址：</strong>
+                        <span className="mono">{result.requestSnapshot.method} {result.requestSnapshot.url}</span>
+                      </div>
+                      <div style={{ marginTop: 10 }}><strong>请求头（含自动签名）：</strong></div>
+                      <pre className="wanda-snapshot-pre mono">{JSON.stringify(result.requestSnapshot.headers, null, 2)}</pre>
+                      {result.requestSnapshot.bodyPreview && (
+                        <>
+                          <div style={{ marginTop: 10 }}><strong>请求体：</strong></div>
+                          <pre className="wanda-snapshot-pre mono">{result.requestSnapshot.bodyPreview}</pre>
+                        </>
+                      )}
+                    </div>
+                  ) : null,
+                },
+              ]}
+            />
+          </div>
         </div>
       </div>
     </>
