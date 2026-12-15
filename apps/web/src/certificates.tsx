@@ -51,8 +51,7 @@ export function CertificatePage({ bootstrap, onConnectionsChange }: { bootstrap:
   const basicKeys = ['certCode', 'catMainCode', 'certUuid', 'makeDepart', 'makeDay', 'validStartDay', 'validEndDay', 'status', 'holderNames', 'holderCodes', 'fileType'];
   const original = current?.original, thumbnail = current?.thumbnail;
   const originalView = original?.status === 'ready' ? <OriginalView value={original.data} /> : original?.status === 'error' ? <ErrorState message={original.message} retry={() => retry('original')} /> : <div className="resource-loading"><Spin description="正在获取照面信息" /></div>;
-  return <><div className="page-title"><div><h1>证照查询</h1></div></div>
-    <ConnectionToolbar system="certificates" settings={bootstrap.connections} change={onConnectionsChange} />
+  return <><div className="page-title"><div><h1>证照查询</h1></div><ConnectionToolbar system="certificates" settings={bootstrap.connections} change={onConnectionsChange} /></div>
     <div className="query-card"><Form form={form} layout="vertical" onFinish={search} onValuesChange={clear} initialValues={{ holderKind: 'person', holderCode: bootstrap.defaults.holderCode, catMainCode: bootstrap.codes.some(type => type.code === bootstrap.defaults.catMainCode) ? bootstrap.defaults.catMainCode : undefined }}>
       <Form.Item name="holderKind" label="主体类型" className="type-field"><Select options={[{ value: 'person', label: '个人' }, { value: 'organization', label: '企业' }]} /></Form.Item>
       <Form.Item name="holderCode" label="身份证号 / 统一社会信用代码" rules={[{ required: true, whitespace: true, message: '请输入身份证号或统一社会信用代码' }]}>

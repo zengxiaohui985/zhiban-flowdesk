@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Collapse, Drawer, Form, Input, Popconfirm, Segmented, Select, Space, Switch, Table, Tabs, Tag } from 'antd';
+import { Alert, Button, Collapse, Drawer, Form, Input, Popconfirm, Segmented, Select, Space, Switch, Table, Tabs, Tag, Tooltip, message } from 'antd';
 import { CheckCircleOutlined, DeleteOutlined, PlusOutlined, SettingOutlined } from '@ant-design/icons';
 import { birthFeatureDefinitions, systemDefinitions } from '@zhiban/contracts';
 import type {
@@ -49,7 +49,6 @@ type Change = (settings: ConnectionSettings) => void;
 
 export function ConnectionToolbar({ system, settings, change }: { system: ConnectionSystem; settings?: ConnectionSettings; change?: Change }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   if (!settings || !change) return null;
 
   const label = system === 'cases' ? '办件库环境' : '证照库环境';
@@ -59,66 +58,76 @@ export function ConnectionToolbar({ system, settings, change }: { system: Connec
   const activeProfile = profiles.find(profile => profile.id === activeId);
   const ready = !!(activeProfile && activeProfile.enabled);
 
+  const canUseStandardEnvLabels =
+    enabledProfiles.length > 0 &&
+    enabledProfiles.length <= 2 &&
+    enabledProfiles.every(p => p.environment === 'test' || p.environment === 'production') &&
+    new Set(enabledProfiles.map(p => p.environment)).size === enabledProfiles.length;
+
+  const orderedProfiles = canUseStandardEnvLabels
+    ? [...enabledProfiles].sort((a, b) => (a.environment === 'test' ? -1 : b.environment === 'test' ? 1 : 0))
+    : enabledProfiles;
+
   async function switchEnv(profileId: string) {
     setBusy(true);
-    setError('');
     try {
       change!(await api<ConnectionSettings>('/connections/active', { system, profileId }, { method: 'PUT' }));
     } catch (err) {
-      setError(errorMessage(err));
+      message.error(errorMessage(err));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <>
-      <div className="connection-toolbar">
-        <Space wrap size={10}>
-          <span className="muted">{label}</span>
-          {enabledProfiles.length > 0 ? (
-            enabledProfiles.length <= 2 ? (
-              <Segmented
-                size="small"
-                disabled={busy}
-                value={ready ? activeId : undefined}
-                options={enabledProfiles.map(profile => ({
-                  value: profile.id,
-                  label: profile.name,
-                }))}
-                onChange={value => void switchEnv(String(value))}
-              />
-            ) : (
-              <Select
-                size="small"
-                className="env-quick-select"
-                aria-label={label}
-                loading={busy}
-                value={ready ? activeId : undefined}
-                placeholder="请选择环境"
-                options={enabledProfiles.map(profile => ({
-                  value: profile.id,
-                  label: profile.name,
-                }))}
-                onChange={value => void switchEnv(value)}
-              />
-            )
-          ) : (
-            <span className="connection-pending">尚未配置可用环境，请填写服务地址和凭据</span>
-          )}
-        </Space>
-        <Button size="small" type={ready ? 'default' : 'primary'} icon={<SettingOutlined aria-hidden />} onClick={() => { location.hash = 'connections'; }}>
-          {ready ? '管理环境' : '配置地址和凭据'}
-        </Button>
-      </div>
-      {error && <ErrorState message={error} />}
-    </>
+    <div className="env-header-control">
+      {enabledProfiles.length > 0 ? (
+        enabledProfiles.length <= 2 ? (
+          <Segmented
+            className="env-segmented"
+            disabled={busy}
+            value={ready ? activeId : undefined}
+            options={orderedProfiles.map(profile => ({
+              value: profile.id,
+              label: canUseStandardEnvLabels
+                ? profile.environment === 'production'
+                  ? '生产环境'
+                  : '测试环境'
+                : profile.name,
+            }))}
+            onChange={value => void switchEnv(String(value))}
+          />
+        ) : (
+          <Select
+            className="env-quick-select"
+            aria-label={label}
+            loading={busy}
+            value={ready ? activeId : undefined}
+            placeholder="请选择环境"
+            options={enabledProfiles.map(profile => ({
+              value: profile.id,
+              label: profile.name,
+            }))}
+            onChange={value => void switchEnv(value)}
+          />
+        )
+      ) : (
+        <Tag color="orange" style={{ margin: 0 }}>未配置环境</Tag>
+      )}
+      <Tooltip title={ready ? `管理${label}配置` : '尚未配置可用环境，点击配置地址和凭据'}>
+        <Button
+          type={ready ? 'default' : 'primary'}
+          icon={<SettingOutlined aria-hidden />}
+          aria-label={ready ? '管理环境' : '配置地址和凭据'}
+          onClick={() => { location.hash = 'connections'; }}
+        />
+      </Tooltip>
+    </div>
   );
 }
 
 export function GatewayFeatureToolbar({ featureId, settings, change }: { featureId: BirthFeatureId; settings?: ConnectionSettings; change?: Change }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   if (!settings || !change) return null;
 
   const def = birthFeatureDefinitions.find(item => item.id === featureId)!;
@@ -127,48 +136,47 @@ export function GatewayFeatureToolbar({ featureId, settings, change }: { feature
   const gwUrl = settings.gateway[env]?.baseUrl || '';
   const featureReady = !!feature?.envs[env]?.ready;
   const ready = !!gwUrl && featureReady;
+  const pendingTip = !gwUrl
+    ? `万达中台（${env === 'production' ? '生产' : '测试'}）域名未配置`
+    : `${env === 'production' ? '生产' : '测试'}环境三要素待配置`;
 
   async function switchEnv(nextEnv: GatewayEnv) {
     setBusy(true);
-    setError('');
     try {
       change!(await api<ConnectionSettings>(`/connections/gateway-features/${featureId}/env`, { env: nextEnv }, { method: 'PUT' }));
     } catch (err) {
-      setError(errorMessage(err));
+      message.error(errorMessage(err));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <>
-      <div className="connection-toolbar">
-        <Space wrap size={10}>
-          <span className="muted">{def.name}环境</span>
-          <Segmented
-            size="small"
-            disabled={busy}
-            value={env}
-            options={[
-              { label: '测试环境', value: 'test' },
-              { label: '生产环境', value: 'production' },
-            ]}
-            onChange={value => void switchEnv(value as GatewayEnv)}
-          />
-          {ready ? (
-            <span className="mono muted">{gwUrl}/clientgateway/</span>
-          ) : (
-            <span className="connection-pending">
-              {!gwUrl ? `万达中台（${env === 'production' ? '生产' : '测试'}）域名未配置` : `${env === 'production' ? '生产' : '测试'}环境三要素待配置`}
-            </span>
-          )}
-        </Space>
-        <Button size="small" type={ready ? 'default' : 'primary'} icon={<SettingOutlined aria-hidden />} onClick={() => { location.hash = 'connections'; }}>
-          {ready ? '管理配置' : '配置地址和三要素'}
-        </Button>
-      </div>
-      {error && <ErrorState message={error} />}
-    </>
+    <div className="env-header-control">
+      {!ready && (
+        <Tooltip title={pendingTip}>
+          <Tag color="orange" style={{ margin: 0 }}>待配置</Tag>
+        </Tooltip>
+      )}
+      <Segmented
+        className="env-segmented"
+        disabled={busy}
+        value={env}
+        options={[
+          { label: '测试环境', value: 'test' },
+          { label: '生产环境', value: 'production' },
+        ]}
+        onChange={value => void switchEnv(value as GatewayEnv)}
+      />
+      <Tooltip title={ready ? `管理${def.name}配置（${gwUrl}/clientgateway/）` : `${pendingTip}，点击配置`}>
+        <Button
+          type={ready ? 'default' : 'primary'}
+          icon={<SettingOutlined aria-hidden />}
+          aria-label={ready ? '管理配置' : '配置地址和三要素'}
+          onClick={() => { location.hash = 'connections'; }}
+        />
+      </Tooltip>
+    </div>
   );
 }
 

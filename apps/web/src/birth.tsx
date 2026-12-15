@@ -79,9 +79,8 @@ export function PersonBasicPage({ bootstrap, onConnectionsChange }: { bootstrap:
         <div>
           <h1>人员基本信息</h1>
         </div>
+        <GatewayFeatureToolbar featureId="person" settings={bootstrap.connections} change={onConnectionsChange} />
       </div>
-
-      <GatewayFeatureToolbar featureId="person" settings={bootstrap.connections} change={onConnectionsChange} />
 
       <div className="query-card">
         <Form form={form} layout="vertical" onFinish={search} onValuesChange={clear}>
@@ -174,9 +173,8 @@ export function MarriagePage({ bootstrap, onConnectionsChange }: { bootstrap: Bo
         <div>
           <h1>婚姻核验</h1>
         </div>
+        <GatewayFeatureToolbar featureId="marriage" settings={bootstrap.connections} change={onConnectionsChange} />
       </div>
-
-      <GatewayFeatureToolbar featureId="marriage" settings={bootstrap.connections} change={onConnectionsChange} />
 
       <div className="query-card">
         <Form form={form} layout="vertical" onFinish={search} onValuesChange={clear}>
@@ -287,9 +285,8 @@ export function DeliveryPage({ bootstrap, onConnectionsChange }: { bootstrap: Bo
         <div>
           <h1>分娩信息</h1>
         </div>
+        <GatewayFeatureToolbar featureId="delivery" settings={bootstrap.connections} change={onConnectionsChange} />
       </div>
-
-      <GatewayFeatureToolbar featureId="delivery" settings={bootstrap.connections} change={onConnectionsChange} />
 
       <div className="query-card">
         <Form form={form} layout="vertical" onFinish={search} onValuesChange={clear}>

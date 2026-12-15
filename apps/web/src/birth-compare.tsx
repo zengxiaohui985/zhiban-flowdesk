@@ -999,6 +999,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
         <Form form={form} layout="vertical" className="code-form">
           <Form.Item name="env" label="环境" rules={[{ required: true }]}>
             <Segmented
+              className="env-segmented"
               onChange={value => {
                 const nextEnv = value as LoginEnv;
                 const uid = String(form.getFieldValue('userId') || '');

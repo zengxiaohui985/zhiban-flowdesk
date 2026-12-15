@@ -69,9 +69,8 @@ export function HukouPage({ bootstrap, onConnectionsChange }: { bootstrap: Boots
         <div>
           <h1>户籍核验</h1>
         </div>
+        <GatewayFeatureToolbar featureId="hukou" settings={bootstrap.connections} change={onConnectionsChange} />
       </div>
-
-      <GatewayFeatureToolbar featureId="hukou" settings={bootstrap.connections} change={onConnectionsChange} />
 
       <div className="query-card">
         <Form form={form} layout="vertical" onFinish={search} onValuesChange={clear}>

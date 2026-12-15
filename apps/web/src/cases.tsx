@@ -289,14 +289,15 @@ export function CasePage({ bootstrap, applyNo, back, onConnectionsChange }: { bo
         <div>
           <h1>办件查询</h1>
         </div>
-        {back && (
-          <Button icon={<ArrowLeftOutlined aria-hidden />} onClick={back}>
-            返回办件本
-          </Button>
-        )}
+        <Space wrap size={10}>
+          {back && (
+            <Button icon={<ArrowLeftOutlined aria-hidden />} onClick={back}>
+              返回办件本
+            </Button>
+          )}
+          <ConnectionToolbar system="cases" settings={bootstrap.connections} change={onConnectionsChange} />
+        </Space>
       </div>
-
-      <ConnectionToolbar system="cases" settings={bootstrap.connections} change={onConnectionsChange} />
 
       <div className="query-card">
         <Form
@@ -569,8 +570,8 @@ export function BookPage({ bootstrap, onConnectionsChange }: { bootstrap: Bootst
         <div>
           <h1>办件本</h1>
         </div>
+        <ConnectionToolbar system="cases" settings={bootstrap.connections} change={onConnectionsChange} />
       </div>
-      <ConnectionToolbar system="cases" settings={bootstrap.connections} change={onConnectionsChange} />
       <div className="query-card">
         <Form
           form={form}

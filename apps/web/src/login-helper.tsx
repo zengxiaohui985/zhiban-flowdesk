@@ -70,7 +70,16 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
         <div>
           <h1>快捷登录</h1>
         </div>
-        <Space>
+        <Space wrap size={10}>
+          <Segmented
+            className="env-segmented"
+            value={env}
+            onChange={value => { setEnv(value as LoginEnv); setSelectedUrlId(''); setResult(null); }}
+            options={[
+              { label: '测试环境', value: 'test' },
+              { label: '生产环境', value: 'production' },
+            ]}
+          />
           <Button onClick={() => { location.hash = 'login-urls'; }}>地址管理</Button>
           <Button onClick={() => { location.hash = 'login-accounts'; }}>账号管理</Button>
         </Space>
@@ -79,17 +88,6 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
       <div className="results-stack">
         <Section title="生成 Token 与免登">
           <div style={{ display: 'grid', gap: 18, maxWidth: 760 }}>
-            <div>
-              <div className="muted" style={{ marginBottom: 8 }}>目标环境</div>
-              <Segmented
-                value={env}
-                onChange={value => { setEnv(value as LoginEnv); setSelectedUrlId(''); setResult(null); }}
-                options={[
-                  { label: '测试环境', value: 'test' },
-                  { label: '生产环境', value: 'production' },
-                ]}
-              />
-            </div>
 
             <div>
               <div className="muted" style={{ marginBottom: 8 }}>选择账号</div>
@@ -595,6 +593,7 @@ export function LoginUrlsPage({ urls = [], update }: { urls?: LoginUrl[]; update
           </Form.Item>
           <Form.Item label="环境" name="env" rules={[{ required: true, message: '请选择环境' }]}>
             <Segmented
+              className="env-segmented"
               options={[
                 { label: '测试环境', value: 'test' },
                 { label: '生产环境', value: 'production' },

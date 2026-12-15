@@ -489,6 +489,7 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
           <div className="wanda-request-section">
             <div className="wanda-request-bar">
               <Segmented
+                className="env-segmented"
                 value={editor.env}
                 onChange={v => setEditor(prev => ({ ...prev, env: v as GatewayEnv }))}
                 options={[
