@@ -542,7 +542,7 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
                     onChange={e => updateCurCreds({ appkey: e.target.value })}
                   />
                   {(keyHadDashes || !keyLenValid) && (
-                    <div className="wanda-key-hint" style={{ color: keyLenValid ? '#255fd0' : '#d97706' }}>
+                    <div className="wanda-key-hint" style={{ color: keyLenValid ? '#007aff' : '#d97706' }}>
                       {keyHadDashes ? `已自动去横杠 · ${keyByteLen} 位` : `当前 ${keyByteLen} 位，须为 16 / 24 / 32 位`}
                     </div>
                   )}
