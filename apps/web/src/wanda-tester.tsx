@@ -317,7 +317,7 @@ export function WandaTesterPage({ gateway }: { gateway?: PublicWandaGateway }) {
 
   async function handleSend() {
     if (!curCreds.appid.trim() || !curCreds.apiname.trim() || !cleanedKey) {
-      message.warning(`请完整填写${editor.env === 'production' ? '生产' : '测试'}环环境的 appid、apiname 和 appkey`);
+      message.warning(`请完整填写${editor.env === 'production' ? '生产' : '测试'}环境的 appid、apiname 和 appkey`);
       return;
     }
     if (![16, 24, 32].includes(keyByteLen)) {

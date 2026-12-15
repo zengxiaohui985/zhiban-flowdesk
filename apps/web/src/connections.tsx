@@ -36,7 +36,7 @@ const featureExtraCredFields: Record<BirthFeatureId, readonly [string, string, s
   ],
 };
 
-const envLabels = { test: '测试', production: '正式', custom: '自定义' };
+const envLabels = { test: '测试', production: '生产', custom: '自定义' };
 const purposeFields = [
   ['orgName', 'orgName', '机构名称，默认空'],
   ['username', 'username', '操作人，默认空'],
@@ -77,19 +77,32 @@ export function ConnectionToolbar({ system, settings, change }: { system: Connec
         <Space wrap size={10}>
           <span className="muted">{label}</span>
           {enabledProfiles.length > 0 ? (
-            <Select
-              size="small"
-              className="env-quick-select"
-              aria-label={label}
-              loading={busy}
-              value={ready ? activeId : undefined}
-              placeholder="请选择环境"
-              options={enabledProfiles.map(profile => ({
-                value: profile.id,
-                label: profile.name,
-              }))}
-              onChange={value => void switchEnv(value)}
-            />
+            enabledProfiles.length <= 2 ? (
+              <Segmented
+                size="small"
+                disabled={busy}
+                value={ready ? activeId : undefined}
+                options={enabledProfiles.map(profile => ({
+                  value: profile.id,
+                  label: profile.name,
+                }))}
+                onChange={value => void switchEnv(String(value))}
+              />
+            ) : (
+              <Select
+                size="small"
+                className="env-quick-select"
+                aria-label={label}
+                loading={busy}
+                value={ready ? activeId : undefined}
+                placeholder="请选择环境"
+                options={enabledProfiles.map(profile => ({
+                  value: profile.id,
+                  label: profile.name,
+                }))}
+                onChange={value => void switchEnv(value)}
+              />
+            )
           ) : (
             <span className="connection-pending">尚未配置可用环境，请填写服务地址和凭据</span>
           )}
@@ -137,8 +150,8 @@ export function GatewayFeatureToolbar({ featureId, settings, change }: { feature
             disabled={busy}
             value={env}
             options={[
-              { label: '测试', value: 'test' },
-              { label: '正式', value: 'production' },
+              { label: '测试环境', value: 'test' },
+              { label: '生产环境', value: 'production' },
             ]}
             onChange={value => void switchEnv(value as GatewayEnv)}
           />
@@ -146,7 +159,7 @@ export function GatewayFeatureToolbar({ featureId, settings, change }: { feature
             <span className="mono muted">{gwUrl}/clientgateway/</span>
           ) : (
             <span className="connection-pending">
-              {!gwUrl ? `万达中台（${env === 'production' ? '正式' : '测试'}）域名未配置` : `${env === 'production' ? '正式' : '测试'}环境三要素待配置`}
+              {!gwUrl ? `万达中台（${env === 'production' ? '生产' : '测试'}）域名未配置` : `${env === 'production' ? '生产' : '测试'}环境三要素待配置`}
             </span>
           )}
         </Space>
@@ -451,7 +464,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                   <div className="gateway-card-head">
                     <span className="gateway-card-title">
                       <span className={`env-dot ${isProd ? 'env-dot-prod' : 'env-dot-test'}`} />
-                      {isProd ? '正式环境' : '测试环境'}
+                      {isProd ? '生产环境' : '测试环境'}
                     </span>
                     <Tag color={item.baseUrl ? (isProd ? 'green' : 'blue') : 'default'}>{item.baseUrl ? '已配置' : '待配置'}</Tag>
                   </div>
@@ -501,7 +514,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                       value={feature?.activeEnv || 'test'}
                       options={[
                         { label: '测试', value: 'test' },
-                        { label: '正式', value: 'production' },
+                        { label: '生产', value: 'production' },
                       ]}
                       onChange={value => void switchFeatureEnv(def.id, value as GatewayEnv)}
                     />
@@ -521,10 +534,10 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                       <div className="mono">{gwUrl ? `${gwUrl}/clientgateway/` : '未配中台地址'}</div>
                       <div className={ready ? 'gateway-ready-text' : 'connection-pending'} style={{ marginTop: 3 }}>
                         {ready
-                          ? `使用「${env === 'production' ? '正式' : '测试'}」三要素${fEnv.extraParams.length ? ` + ${fEnv.extraParams.length} 项附加参数` : ''}`
+                          ? `使用「${env === 'production' ? '生产' : '测试'}」三要素${fEnv.extraParams.length ? ` + ${fEnv.extraParams.length} 项附加参数` : ''}`
                           : !gwUrl
                             ? '请先在上方配置该环境网关地址'
-                            : `「${env === 'production' ? '正式' : '测试'}」三要素待补全`}
+                            : `「${env === 'production' ? '生产' : '测试'}」三要素待补全`}
                       </div>
                     </div>
                   );
@@ -540,7 +553,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
                   return (
                     <div className="feature-status-stack">
                       <div>测试：<span className={testOk ? 'gateway-ready-text' : 'muted'}>{testOk ? '已配置' : '待配置'}</span></div>
-                      <div>正式：<span className={prodOk ? 'gateway-ready-text' : 'muted'}>{prodOk ? '已配置' : '待配置'}</span></div>
+                      <div>生产：<span className={prodOk ? 'gateway-ready-text' : 'muted'}>{prodOk ? '已配置' : '待配置'}</span></div>
                     </div>
                   );
                 },
@@ -679,7 +692,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
               <div key={env} className="gateway-edit-group">
                 <div className="gateway-card-title" style={{ marginBottom: 14 }}>
                   <span className={`env-dot ${isProd ? 'env-dot-prod' : 'env-dot-test'}`} />
-                  {isProd ? '正式环境' : '测试环境'}
+                  {isProd ? '生产环境' : '测试环境'}
                 </div>
                 <Form.Item name={[env, 'baseUrl']} label="中台域名 / IP">
                   <Input autoComplete="off" placeholder={isProd ? 'https://ywopen.sh.gov.cn' : 'https://测试中台域名'} />
@@ -729,7 +742,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
               const extraCredFields = editingFeatureId ? featureExtraCredFields[editingFeatureId] : [];
               return {
                 key: env,
-                label: env === 'production' ? '正式环境' : '测试环境',
+                label: env === 'production' ? '生产环境' : '测试环境',
                 forceRender: true,
                 children: (
                   <>
@@ -839,7 +852,7 @@ export function ConnectionsPage({ settings, change }: { settings: ConnectionSett
         <Form form={form} layout="vertical">
           <div className="configuration-grid">
             <Form.Item name="name" label="环境名称" rules={[{ required: true, whitespace: true, message: '请填写环境名称' }]}>
-              <Input placeholder={currentSystem === 'cases' ? '例如：办件测试、办件正式' : '例如：证照测试、证照正式'} />
+              <Input placeholder={currentSystem === 'cases' ? '例如：办件测试、办件生产' : '例如：证照测试、证照生产'} />
             </Form.Item>
             <Form.Item name="environment" label="环境类型">
               <Select options={Object.entries(envLabels).map(([value, label]) => ({ value, label }))} />

@@ -209,9 +209,9 @@ function Workbench() {
       <div className="main">
         <header className="topbar">
           <Breadcrumb items={titles[active].map(title => ({ title }))} />
-          {bootstrap && (
-            <Tag className="mode-tag" color={bootstrap.mode === 'sample' ? 'default' : 'blue'}>
-              {bootstrap.mode === 'sample' ? '脱敏案例' : '接口查询'}
+          {bootstrap?.mode === 'sample' && (
+            <Tag className="mode-tag" color="default">
+              脱敏案例
             </Tag>
           )}
         </header>

@@ -708,7 +708,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                     <div className="compare-case-card-head">
                       <Space size={6}>
                         <Tag color={item.env === 'production' ? 'green' : 'blue'}>
-                          {item.env === 'production' ? '正式' : '测试'}
+                          {item.env === 'production' ? '生产' : '测试'}
                         </Tag>
                         {isLeft && <Tag color="geekblue">左办件</Tag>}
                         {isRight && <Tag color="purple">右办件</Tag>}
@@ -786,7 +786,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                   <Tag color="geekblue">左办件</Tag>
                   <span className="mono">{leftCase.applyNo}</span>
                   <Tag color={leftCase.env === 'production' ? 'green' : 'blue'} style={{ marginLeft: 6 }}>
-                    {leftCase.env === 'production' ? '正式' : '测试'}
+                    {leftCase.env === 'production' ? '生产' : '测试'}
                   </Tag>
                 </span>
                 <span className="muted">VS</span>
@@ -794,7 +794,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
                   <Tag color="purple">右办件</Tag>
                   <span className="mono">{rightCase.applyNo}</span>
                   <Tag color={rightCase.env === 'production' ? 'green' : 'blue'} style={{ marginLeft: 6 }}>
-                    {rightCase.env === 'production' ? '正式' : '测试'}
+                    {rightCase.env === 'production' ? '生产' : '测试'}
                   </Tag>
                 </span>
               </Space>
@@ -1006,7 +1006,7 @@ export function BirthComparePage({ accounts }: { accounts: LoginAccount[] }) {
               }}
               options={[
                 { label: '测试环境', value: 'test' },
-                { label: '正式环境', value: 'production' },
+                { label: '生产环境', value: 'production' },
               ]}
             />
           </Form.Item>

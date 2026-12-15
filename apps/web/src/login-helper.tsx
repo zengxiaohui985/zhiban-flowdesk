@@ -86,7 +86,7 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
                 onChange={value => { setEnv(value as LoginEnv); setSelectedUrlId(''); setResult(null); }}
                 options={[
                   { label: '测试环境', value: 'test' },
-                  { label: '正式环境', value: 'production' },
+                  { label: '生产环境', value: 'production' },
                 ]}
               />
             </div>
@@ -180,7 +180,7 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
               <Space>
                 <span>本次生成结果</span>
                 <Tag color={result.env === 'production' ? 'green' : 'blue'}>
-                  {result.env === 'production' ? '正式环境' : '测试环境'}
+                  {result.env === 'production' ? '生产环境' : '测试环境'}
                 </Tag>
                 <Tag color={userTypeColor[result.userType]}>{userTypeLabel[result.userType]}</Tag>
               </Space>
@@ -271,7 +271,7 @@ export function LoginAccountsPage({ accounts, update }: { accounts: LoginAccount
     try {
       const data = await api<LoginTokenResult>('/login-helper/token', { userId: account.userId, userType: account.userType, env });
       window.open(data.loginUrl, '_blank', 'noopener,noreferrer');
-      message.success(`已为「${account.name}」打开${env === 'production' ? '正式' : '测试'}环境登录`);
+      message.success(`已为「${account.name}」打开${env === 'production' ? '生产' : '测试'}环境登录`);
     } catch (err) {
       setPageError(errorMessage(err));
     } finally {
@@ -349,7 +349,7 @@ export function LoginAccountsPage({ accounts, update }: { accounts: LoginAccount
                     测试登录
                   </Button>
                   <Button type="link" size="small" loading={loginBusy === row.id + 'production'} onClick={() => void quickLogin(row, 'production')}>
-                    正式登录
+                    生产登录
                   </Button>
                   <Button type="link" size="small" onClick={() => open(row)}>
                     编辑
@@ -490,7 +490,7 @@ export function LoginUrlsPage({ urls = [], update }: { urls?: LoginUrl[]; update
               options={[
                 { label: '全部', value: 'all' },
                 { label: '测试环境', value: 'test' },
-                { label: '正式环境', value: 'production' },
+                { label: '生产环境', value: 'production' },
               ]}
             />
             <Select
@@ -531,7 +531,7 @@ export function LoginUrlsPage({ urls = [], update }: { urls?: LoginUrl[]; update
               width: 100,
               render: (value: LoginEnv) => (
                 <Tag bordered={false} color={value === 'production' ? 'green' : 'blue'}>
-                  {value === 'production' ? '正式环境' : '测试环境'}
+                  {value === 'production' ? '生产环境' : '测试环境'}
                 </Tag>
               ),
             },
@@ -597,7 +597,7 @@ export function LoginUrlsPage({ urls = [], update }: { urls?: LoginUrl[]; update
             <Segmented
               options={[
                 { label: '测试环境', value: 'test' },
-                { label: '正式环境', value: 'production' },
+                { label: '生产环境', value: 'production' },
               ]}
             />
           </Form.Item>
