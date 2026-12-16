@@ -858,6 +858,71 @@ async function uploadMaterialFile(cdp: CdpSession, absPath: string): Promise<boo
   }
 }
 
+async function runActionAndWaitForApis<T>(options: {
+  cdp: CdpSession;
+  signal: AbortSignal;
+  trigger: () => Promise<T>;
+  urlPatterns?: string[];
+  maxWaitMs: number;
+  settleMs?: number;
+  noApiGraceMs?: number;
+}): Promise<{ result: T; seenCount: number; elapsedMs: number }> {
+  const { cdp, signal, trigger, urlPatterns, maxWaitMs, settleMs = 400, noApiGraceMs = 700 } = options;
+  const inFlight = new Set<string>();
+  let seenCount = 0;
+  let lastFinishedAt = 0;
+
+  const isMatch = (url: string, type: string) => {
+    if (!url || /\.(js|css|png|jpg|jpeg|svg|woff2?|ico)(\?|$)/i.test(url)) return false;
+    if (urlPatterns && urlPatterns.length > 0) {
+      return urlPatterns.some(p => url.includes(p));
+    }
+    return type === 'XHR' || type === 'Fetch' || url.includes('/api/') || url.includes('/born/');
+  };
+
+  const offReq = cdp.on('Network.requestWillBeSent', params => {
+    const req = params.request as { url?: string } | undefined;
+    const reqId = String(params.requestId || '');
+    const type = String(params.type || '');
+    if (reqId && req?.url && isMatch(req.url, type)) {
+      seenCount += 1;
+      inFlight.add(reqId);
+    }
+  });
+  const offDone = cdp.on('Network.loadingFinished', params => {
+    const reqId = String(params.requestId || '');
+    if (reqId && inFlight.delete(reqId)) {
+      lastFinishedAt = Date.now();
+    }
+  });
+  const offFail = cdp.on('Network.loadingFailed', params => {
+    const reqId = String(params.requestId || '');
+    if (reqId && inFlight.delete(reqId)) {
+      lastFinishedAt = Date.now();
+    }
+  });
+
+  const startAt = Date.now();
+  try {
+    const result = await trigger();
+    while (Date.now() - startAt < maxWaitMs) {
+      await sleepWithAbort(120, signal);
+      const now = Date.now();
+      if (seenCount > 0 && inFlight.size === 0 && lastFinishedAt > 0 && now - lastFinishedAt >= settleMs) {
+        break;
+      }
+      if (seenCount === 0 && now - startAt >= noApiGraceMs) {
+        break;
+      }
+    }
+    return { result, seenCount, elapsedMs: Date.now() - startAt };
+  } finally {
+    offReq();
+    offDone();
+    offFail();
+  }
+}
+
 async function fillEmptyPickersAndInputs(
   cdp: CdpSession,
   signal: AbortSignal,
@@ -1012,11 +1077,17 @@ async function fillEmptyPickersAndInputs(
 
     const clickX = coords?.x ?? nextPicker.x;
     const clickY = coords?.y ?? nextPicker.y;
-    await dispatchPointerAction(cdp, { type: 'click', x: clickX, y: clickY });
-    await sleepWithAbort(580, signal);
+    await runActionAndWaitForApis({
+      cdp,
+      signal,
+      trigger: () => dispatchPointerAction(cdp, { type: 'click', x: clickX, y: clickY }),
+      maxWaitMs: 8_000,
+      settleMs: 380,
+      noApiGraceMs: 580,
+    });
 
-    // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 10 步，含异步加载等待）
-    for (let level = 0; level < 10; level++) {
+    // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 16 步，按接口返回驱动）
+    for (let level = 0; level < 16; level++) {
       const action = await cdp.eval<{ kind: 'none' | 'wait' | 'confirm' | 'cascader' | 'option'; x: number; y: number } | null>(`(() => {
         const level = ${level};
         const isVis = el => {
@@ -1053,7 +1124,9 @@ async function fillEmptyPickersAndInputs(
           return { kind: 'option', ...center(searchItems[0]) };
         }
 
-        // 3) 级联选择器（van-cascader / tb-addr-cascade-mobile__popup）：定位当前横向可视面板，滚到居中后点选（优先选「上海市」），异步加载中返回 wait
+        // 3) 级联选择器（van-cascader / tb-addr-cascade-mobile__popup）：
+        //    若当前可视面板已存在已选高亮项（.van-cascader__option--selected），说明上一级刚点完正等待切到下一级，返回 wait 避免重复点击；
+        //    否则滚到居中后点选（优先选「上海市」），点完后按 CDP Network 等待 /born/region/query 返回
         const cascaderRoot = popup.classList.contains('van-cascader') ? popup : popup.querySelector('.van-cascader');
         if (cascaderRoot) {
           const panes = Array.from(cascaderRoot.querySelectorAll('.van-tab__pane, .van-cascader__options')).filter(el => {
@@ -1069,6 +1142,10 @@ async function fillEmptyPickersAndInputs(
             return Boolean(t) && r.left >= -10 && r.right <= window.innerWidth + 10;
           });
           if (activePaneOpts.length > 0) {
+            const alreadySelectedInPane = activePaneOpts.some(el => el.classList.contains('van-cascader__option--selected'));
+            if (alreadySelectedInPane) {
+              return { kind: 'wait', x: 0, y: 0 };
+            }
             const preferred = activePaneOpts.find(el => (el.innerText || '').trim() === '上海市') || activePaneOpts[0];
             preferred.scrollIntoView({ block: 'center', behavior: 'instant' });
             return { kind: 'cascader', ...center(preferred) };
@@ -1101,13 +1178,35 @@ async function fillEmptyPickersAndInputs(
 
       if (!action || action.kind === 'none') break;
       if (action.kind === 'wait') {
-        await sleepWithAbort(650, signal);
+        await sleepWithAbort(450, signal);
         continue;
       }
-      await dispatchPointerAction(cdp, { type: 'click', x: action.x, y: action.y });
-      await sleepWithAbort(action.kind === 'cascader' ? 950 : 420, signal);
+      if (action.kind === 'cascader') {
+        await runActionAndWaitForApis({
+          cdp,
+          signal,
+          trigger: () => dispatchPointerAction(cdp, { type: 'click', x: action.x, y: action.y }),
+          urlPatterns: ['/born/region/query', '/region/', '/born/'],
+          maxWaitMs: 12_000,
+          settleMs: 420,
+          noApiGraceMs: 620,
+        });
+      } else {
+        await dispatchPointerAction(cdp, { type: 'click', x: action.x, y: action.y });
+        await sleepWithAbort(420, signal);
+      }
       if (action.kind === 'confirm') break;
     }
+
+    // 兜底：若弹窗意外仍未关闭，主动点击关闭图标以免遮罩挡住下一个字段
+    await cdp.eval(`(() => {
+      const closeBtn = document.querySelector('.van-cascader__close-icon, .van-popup__close-icon');
+      if (closeBtn) {
+        const r = closeBtn.getBoundingClientRect();
+        if (r.width > 4 && r.height > 4) closeBtn.click();
+      }
+    })()`);
+    await sleepWithAbort(220, signal);
 
     // 核验该字段的 input.value 是否真的已经填上非空值
     const selectedValue = await cdp.eval<string>(`(() => {
@@ -1813,18 +1912,27 @@ export async function runMotherFormStateMachine(options: {
       if (filledCount > 0 && retries < 3) {
         pageRetries.set(state.pageId, 1);
       }
-      if (state.pageId === 'form-tab4') {
-        const verified = await clickButtonByText(cdp, ['核对银行账号', '银行卡核验']);
+      if (state.pageId === 'form-tab4' || state.pageId === 'form-tab5') {
+        const verifyRun = await runActionAndWaitForApis({
+          cdp,
+          signal,
+          trigger: () => clickButtonByText(cdp, ['核对银行账号', '银行卡核验']),
+          urlPatterns: ['bank-card/verify', '/born/mother/bank', '/api/'],
+          maxWaitMs: 12_000,
+          settleMs: 500,
+          noApiGraceMs: 1_200,
+        });
+        const verified = verifyRun.result;
         if (verified) {
-          onLog('info', `[产妇生育保险待遇] 已点击「${verified}」`);
-          await emitProgress(cdp, state.pageId, state.pageTitle, `点击「${verified}」核验银行卡`, onProgress);
-          await sleepWithAbort(1400, signal);
+          const sec = (verifyRun.elapsedMs / 1000).toFixed(1);
+          onLog('info', `[${state.pageTitle}] 已点击「${verified}」并等待核验接口返回（${sec}s）`);
+          await emitProgress(cdp, state.pageId, state.pageTitle, `「${verified}」核验完成（${sec}s）`, onProgress);
           const postVerifyState = await detectPageState(cdp);
           if (postVerifyState.hasDialog && !isErrorDialogText(postVerifyState.dialogText)) {
             const dismissed = await dismissInfoDialogs(cdp);
             if (dismissed) {
               await emitProgress(cdp, state.pageId, state.pageTitle, `银行卡核验提示已确认（${dismissed}）`, onProgress);
-              await sleepWithAbort(500, signal);
+              await sleepWithAbort(400, signal);
             }
           }
         }
@@ -1832,7 +1940,15 @@ export async function runMotherFormStateMachine(options: {
       if (state.pageId === 'form-tab6') {
         await checkVisibleAgreements(cdp);
       }
-      const nextClicked = await clickButtonByText(cdp, ['下一步']);
+      const nextRun = await runActionAndWaitForApis({
+        cdp,
+        signal,
+        trigger: () => clickButtonByText(cdp, ['下一步']),
+        maxWaitMs: 8_000,
+        settleMs: 450,
+        noApiGraceMs: 1_000,
+      });
+      const nextClicked = nextRun.result;
       onLog('info', `[${state.pageTitle}] 已实填 ${filledCount} 项空白字段${nextClicked ? '，点击下一步' : ''}`);
       await emitProgress(
         cdp,
@@ -1843,7 +1959,6 @@ export async function runMotherFormStateMachine(options: {
           : `已检查本页（填报 ${filledCount} 项）`,
         onProgress,
       );
-      await sleepWithAbort(1200, signal);
       continue;
     }
 
