@@ -108,10 +108,16 @@ export class CdpSession {
     return new CdpSession(ws);
   }
 
-  on(method: string, fn: (params: Record<string, unknown>) => void) {
+  on(method: string, fn: (params: Record<string, unknown>) => void): () => void {
     const arr = this.listeners.get(method) || [];
     arr.push(fn);
     this.listeners.set(method, arr);
+    return () => {
+      const list = this.listeners.get(method);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    };
   }
 
   send<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
@@ -1476,87 +1482,148 @@ export async function runMotherFormStateMachine(options: {
             tab8ClickedPlus = true;
             pageRetries.set('form-tab8', 1);
             await sleepWithAbort(180, signal);
-            await dispatchPointerAction(cdp, { type: 'click', x: plusPos.x, y: plusPos.y });
-            onLog('info', '[附件与签章提交] 已点击「+」，等待后台生成《出生一件事办理登记表》（最长 60 秒）');
-            await emitProgress(cdp, 'form-tab8', '附件与签章提交', '已点击「+」，正在生成《出生一件事办理登记表》…', onProgress);
 
-            const waitStart = Date.now();
-            for (let poll = 0; poll < 40; poll++) {
-              await sleepWithAbort(1500, signal);
-              const elapsedSec = Math.round((Date.now() - waitStart) / 1000);
-              const genState = await cdp.eval<{
-                isLoading: boolean;
-                hasErrorDialog: boolean;
-                dialogText: string;
-                hasPreviewOrModal: boolean;
-                hasCanvas: boolean;
-                stillHasPlusHint: boolean;
-                submitUnlocked: boolean;
-              } | null>(`(() => {
-                const isVis = el => {
-                  if (!el) return false;
-                  const r = el.getBoundingClientRect();
-                  const s = getComputedStyle(el);
-                  return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
-                };
-                const isLoading = Boolean(
-                  Array.from(document.querySelectorAll('.van-toast--loading, .van-loading')).find(isVis),
-                );
-                const dialogEl = Array.from(document.querySelectorAll('.van-dialog, .van-popup--center, [role="dialog"]')).find(isVis);
-                const dialogText = dialogEl ? (dialogEl.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 120) : '';
-                const hasCanvas = Array.from(document.querySelectorAll('canvas')).some(el => {
-                  if (!isVis(el)) return false;
-                  const r = el.getBoundingClientRect();
-                  return r.width >= 150 && r.height >= 80;
-                });
-                const hasPreviewOrModal = Array.from(document.querySelectorAll('button, .van-button, div, span')).some(el => {
-                  if (!isVis(el) || el.children.length > 0) return false;
-                  return /^(关闭样证|我已核对|确认无误|去签章|去签名|确认签署|关闭)$/.test((el.innerText || '').replace(/\\s+/g, '').trim());
-                });
-                const bodyText = document.body?.innerText || '';
-                const stillHasPlusHint = /请点击.*生成表单/.test(bodyText);
-                const submitBtn = Array.from(document.querySelectorAll('button, .van-button')).find(el =>
-                  /^(提交|确认提交)$/.test((el.innerText || '').replace(/\\s+/g, '').trim()),
-                );
-                const submitUnlocked = Boolean(
-                  submitBtn && !submitBtn.disabled && !submitBtn.classList.contains('birth-submit--disabled') && !submitBtn.classList.contains('van-button--disabled'),
-                );
-                return {
-                  isLoading,
-                  hasErrorDialog: Boolean(dialogEl),
-                  dialogText,
-                  hasPreviewOrModal,
-                  hasCanvas,
-                  stillHasPlusHint,
-                  submitUnlocked,
-                };
-              })()`);
+            // 通过 CDP Network 实时监听点击「+」后触发的后端生成接口：接口一返回立即继续，无接口 4s 提前结束，最长兜底 35s
+            const inFlight = new Map<string, string>();
+            let seenApiCount = 0;
+            let lastApiFinishedAt = 0;
+            let failedApiMsg = '';
+            const toShortApi = (rawUrl: string) => {
+              try {
+                const u = new URL(rawUrl);
+                const parts = u.pathname.split('/').filter(Boolean);
+                return '/' + parts.slice(-2).join('/');
+              } catch {
+                return rawUrl.slice(-40);
+              }
+            };
+            const isTrackedApi = (url: string, type: string) => {
+              if (!url || /\.(js|css|png|jpg|jpeg|svg|woff2?|ico)(\?|$)/i.test(url)) return false;
+              return type === 'XHR' || type === 'Fetch' || url.includes('/api/') || url.includes('onething') || url.includes('born');
+            };
+            const offReq = cdp.on('Network.requestWillBeSent', params => {
+              const req = params.request as { url?: string } | undefined;
+              const reqId = String(params.requestId || '');
+              const type = String(params.type || '');
+              if (reqId && req?.url && isTrackedApi(req.url, type)) {
+                seenApiCount += 1;
+                inFlight.set(reqId, toShortApi(req.url));
+              }
+            });
+            const offResp = cdp.on('Network.responseReceived', params => {
+              const reqId = String(params.requestId || '');
+              const resp = params.response as { url?: string; status?: number } | undefined;
+              if (reqId && inFlight.has(reqId) && resp && typeof resp.status === 'number' && resp.status >= 400) {
+                failedApiMsg = `${inFlight.get(reqId)} 返回 HTTP ${resp.status}`;
+              }
+            });
+            const offDone = cdp.on('Network.loadingFinished', params => {
+              const reqId = String(params.requestId || '');
+              if (reqId && inFlight.delete(reqId)) {
+                lastApiFinishedAt = Date.now();
+              }
+            });
+            const offFail = cdp.on('Network.loadingFailed', params => {
+              const reqId = String(params.requestId || '');
+              if (reqId && inFlight.has(reqId)) {
+                failedApiMsg = `${inFlight.get(reqId)} 请求失败（${String(params.errorText || 'network error')}）`;
+                inFlight.delete(reqId);
+                lastApiFinishedAt = Date.now();
+              }
+            });
 
-              if (genState?.hasErrorDialog && isErrorDialogText(genState.dialogText)) {
-                const msg = `[附件与签章提交] 生成登记表弹出异常提示：「${genState.dialogText}」`;
-                onLog('warn', msg);
-                await emitProgress(cdp, 'form-tab8', '附件与签章提交', `生成异常熔断：${genState.dialogText}`, onProgress);
-                throw new Error(msg);
+            try {
+              await dispatchPointerAction(cdp, { type: 'click', x: plusPos.x, y: plusPos.y });
+              onLog('info', '[附件与签章提交] 已点击「+」，正在监听登记表生成接口…');
+              await emitProgress(cdp, 'form-tab8', '附件与签章提交', '已点击「+」，等待生成登记表接口返回…', onProgress);
+
+              const waitStart = Date.now();
+              let lastReportedSec = -1;
+              while (Date.now() - waitStart < 35_000) {
+                await sleepWithAbort(500, signal);
+                const elapsedMs = Date.now() - waitStart;
+                const elapsedSec = Math.round(elapsedMs / 1000);
+
+                if (failedApiMsg) {
+                  const msg = `[附件与签章提交] 生成登记表接口异常：${failedApiMsg}`;
+                  onLog('warn', msg);
+                  await emitProgress(cdp, 'form-tab8', '附件与签章提交', `接口异常熔断：${failedApiMsg}`, onProgress);
+                  throw new Error(msg);
+                }
+
+                // 接口已全部返回并留 600ms 给前端渲染，立即结束等待
+                if (seenApiCount > 0 && inFlight.size === 0 && lastApiFinishedAt > 0 && Date.now() - lastApiFinishedAt >= 600) {
+                  onLog('info', `[附件与签章提交] 登记表生成接口已全部返回（共 ${seenApiCount} 个，耗时 ${elapsedSec}s）`);
+                  await emitProgress(cdp, 'form-tab8', '附件与签章提交', `登记表接口已返回（耗时 ${elapsedSec}s）`, onProgress);
+                  break;
+                }
+
+                // 若点击 4 秒内没有触发任何后端接口，直接提前退出等待进入下一步判断
+                if (seenApiCount === 0 && elapsedMs >= 4_000) {
+                  onLog('info', '[附件与签章提交] 未检测到挂起接口，结束等待继续推进');
+                  break;
+                }
+
+                // 同步检查是否已出现错误弹窗或签章/预览界面
+                const genState = await cdp.eval<{
+                  hasErrorDialog: boolean;
+                  dialogText: string;
+                  hasPreviewOrModal: boolean;
+                  hasCanvas: boolean;
+                  submitUnlocked: boolean;
+                } | null>(`(() => {
+                  const isVis = el => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    const s = getComputedStyle(el);
+                    return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+                  };
+                  const dialogEl = Array.from(document.querySelectorAll('.van-dialog, .van-popup--center, [role="dialog"]')).find(isVis);
+                  const dialogText = dialogEl ? (dialogEl.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 120) : '';
+                  const hasCanvas = Array.from(document.querySelectorAll('canvas')).some(el => {
+                    if (!isVis(el)) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width >= 150 && r.height >= 80;
+                  });
+                  const hasPreviewOrModal = Array.from(document.querySelectorAll('button, .van-button, div, span')).some(el => {
+                    if (!isVis(el) || el.children.length > 0) return false;
+                    return /^(关闭样证|我已核对|确认无误|去签章|去签名|确认签署|关闭)$/.test((el.innerText || '').replace(/\\s+/g, '').trim());
+                  });
+                  const submitBtn = Array.from(document.querySelectorAll('button, .van-button')).find(el =>
+                    /^(提交|确认提交)$/.test((el.innerText || '').replace(/\\s+/g, '').trim()),
+                  );
+                  const submitUnlocked = Boolean(
+                    submitBtn && !submitBtn.disabled && !submitBtn.classList.contains('birth-submit--disabled') && !submitBtn.classList.contains('van-button--disabled'),
+                  );
+                  return { hasErrorDialog: Boolean(dialogEl), dialogText, hasPreviewOrModal, hasCanvas, submitUnlocked };
+                })()`);
+
+                if (genState?.hasErrorDialog && isErrorDialogText(genState.dialogText)) {
+                  const msg = `[附件与签章提交] 生成登记表弹出异常提示：「${genState.dialogText}」`;
+                  onLog('warn', msg);
+                  await emitProgress(cdp, 'form-tab8', '附件与签章提交', `生成异常熔断：${genState.dialogText}`, onProgress);
+                  throw new Error(msg);
+                }
+                if (genState?.hasCanvas || genState?.hasPreviewOrModal || genState?.submitUnlocked) {
+                  onLog('info', `[附件与签章提交] 页面已就绪（耗时 ${elapsedSec}s）`);
+                  await emitProgress(cdp, 'form-tab8', '附件与签章提交', `登记表已就绪（耗时 ${elapsedSec}s）`, onProgress);
+                  break;
+                }
+
+                if (elapsedSec >= 2 && elapsedSec !== lastReportedSec && elapsedSec % 2 === 0) {
+                  lastReportedSec = elapsedSec;
+                  const activeApi = Array.from(inFlight.values())[0];
+                  const label = activeApi
+                    ? `等待接口 ${activeApi} 返回（已耗时 ${elapsedSec}s）`
+                    : `等待登记表生成（已耗时 ${elapsedSec}s）`;
+                  await emitProgress(cdp, 'form-tab8', '附件与签章提交', label, onProgress);
+                }
               }
-              if (genState?.hasCanvas || genState?.hasPreviewOrModal || genState?.submitUnlocked) {
-                onLog('info', `[附件与签章提交] 登记表生成完成（耗时 ${elapsedSec}s）`);
-                await emitProgress(cdp, 'form-tab8', '附件与签章提交', `《出生一件事办理登记表》已生成（耗时 ${elapsedSec}s）`, onProgress);
-                break;
-              }
-              if (!genState?.isLoading && !genState?.stillHasPlusHint && elapsedSec >= 3) {
-                onLog('info', `[附件与签章提交] 登记表已生成就绪（耗时 ${elapsedSec}s）`);
-                await emitProgress(cdp, 'form-tab8', '附件与签章提交', `《出生一件事办理登记表》已生成（耗时 ${elapsedSec}s）`, onProgress);
-                break;
-              }
-              if (poll % 2 === 1) {
-                await emitProgress(
-                  cdp,
-                  'form-tab8',
-                  '附件与签章提交',
-                  `正在生成《出生一件事办理登记表》（已等待 ${elapsedSec}s…）`,
-                  onProgress,
-                );
-              }
+            } finally {
+              offReq();
+              offResp();
+              offDone();
+              offFail();
             }
             continue;
           }
