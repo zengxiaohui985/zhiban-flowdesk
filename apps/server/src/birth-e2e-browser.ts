@@ -1223,6 +1223,9 @@ export async function runMotherFormStateMachine(options: {
 
   const pageRetries = new Map<string, number>();
   let lastReportedPageId = '';
+  let tab8ClickedPlus = false;
+  let tab8ViewedDetail = false;
+  let tab8AgreedCustom = false;
 
   for (let tick = 0; tick < 45; tick++) {
     if (env === 'production' && isSaveHit()) {
@@ -1399,22 +1402,112 @@ export async function runMotherFormStateMachine(options: {
           await emitProgress(cdp, 'form-tab8', '附件与签章提交', `已确认「${closedModal}」`, onProgress);
           await sleepWithAbort(500, signal);
         }
+
+        // 1) 若存在「《出生一件事办理登记表》请点击“+”号，生成表单并进行核对」，先点「+」生成登记表
+        if (!tab8ClickedPlus) {
+          const plusPos = await cdp.eval<{ found: boolean; x: number; y: number } | null>(`(() => {
+            const bodyText = document.body?.innerText || '';
+            if (!/生成表单|办理登记表/.test(bodyText)) return { found: false, x: 0, y: 0 };
+            const isVis = el => {
+              if (!el) return false;
+              const r = el.getBoundingClientRect();
+              const s = getComputedStyle(el);
+              return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+            };
+            const candidates = Array.from(
+              document.querySelectorAll('.van-icon-plus, .van-uploader__upload, [class*="plus"], [class*="add"], [class*="upload"]'),
+            ).filter(el => {
+              if (!isVis(el)) return false;
+              const r = el.getBoundingClientRect();
+              return r.width >= 16 && r.width <= 160 && r.height >= 16 && r.height <= 160;
+            });
+            const hintEl = Array.from(document.querySelectorAll('div, p, span')).find(
+              el => isVis(el) && el.children.length <= 2 && /请点击.*生成表单|出生一件事办理登记表/.test(el.innerText || ''),
+            );
+            let target = candidates[0] || null;
+            if (hintEl && candidates.length > 1) {
+              const hr = hintEl.getBoundingClientRect();
+              target = candidates.sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                return Math.abs(ra.top - hr.top) - Math.abs(rb.top - hr.top);
+              })[0];
+            }
+            if (!target && hintEl) {
+              const card = hintEl.closest('div')?.parentElement || hintEl.parentElement;
+              const icon = card ? Array.from(card.querySelectorAll('i, svg, img, span, div')).find(el => {
+                if (!isVis(el)) return false;
+                const r = el.getBoundingClientRect();
+                const t = (el.innerText || '').trim();
+                return (t === '+' || t === '＋' || el.tagName === 'I' || el.tagName === 'SVG' || el.tagName === 'IMG') && r.width >= 16 && r.width <= 140 && r.height >= 16 && r.height <= 140;
+              }) : null;
+              target = icon || null;
+            }
+            if (!target) return { found: false, x: 0, y: 0 };
+            target.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const r = target.getBoundingClientRect();
+            return { found: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          })()`);
+          if (plusPos?.found) {
+            tab8ClickedPlus = true;
+            pageRetries.set('form-tab8', 1);
+            await sleepWithAbort(180, signal);
+            await dispatchPointerAction(cdp, { type: 'click', x: plusPos.x, y: plusPos.y });
+            onLog('info', '[附件与签章提交] 已点击「+」生成《出生一件事办理登记表》');
+            await emitProgress(cdp, 'form-tab8', '附件与签章提交', '点击「+」生成《出生一件事办理登记表》', onProgress);
+            await sleepWithAbort(2200, signal);
+            continue;
+          }
+        }
+
+        // 2) 勾选「我已知悉，同意授权后台自动完成材料签署」等确认框
         const checkedCount = await checkVisibleAgreements(cdp);
         if (checkedCount > 0) {
+          pageRetries.set('form-tab8', 1);
           await emitProgress(cdp, 'form-tab8', '附件与签章提交', `已勾选 ${checkedCount} 项承诺/确认框`, onProgress);
-          await sleepWithAbort(400, signal);
+          await sleepWithAbort(450, signal);
+        } else if (!tab8AgreedCustom) {
+          const agreePos = await cdp.eval<{ found: boolean; x: number; y: number } | null>(`(() => {
+            const isVis = el => {
+              if (!el) return false;
+              const r = el.getBoundingClientRect();
+              const s = getComputedStyle(el);
+              return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+            };
+            const el = Array.from(document.querySelectorAll('div, span, p, label')).find(
+              item => isVis(item) && item.children.length <= 2 && /我已知悉.*同意授权/.test((item.innerText || '').trim()),
+            );
+            if (!el) return { found: false, x: 0, y: 0 };
+            el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const r = el.getBoundingClientRect();
+            return { found: true, x: Math.round(r.left + 12), y: Math.round(r.top + r.height / 2) };
+          })()`);
+          if (agreePos?.found) {
+            tab8AgreedCustom = true;
+            pageRetries.set('form-tab8', 1);
+            await sleepWithAbort(150, signal);
+            await dispatchPointerAction(cdp, { type: 'click', x: agreePos.x, y: agreePos.y });
+            await emitProgress(cdp, 'form-tab8', '附件与签章提交', '已勾选「我已知悉，同意授权后台自动完成材料签署」', onProgress);
+            await sleepWithAbort(500, signal);
+          }
         }
+
+        // 3) 若提交按钮仍置灰，依次尝试「去签章 / 去签名 / 查看详情」等前置核对动作
         const submitDisabled = await cdp.eval<boolean>(`(() => {
           const btn = Array.from(document.querySelectorAll('button, .van-button')).find(el => /^(提交|确认提交)$/.test((el.innerText || '').replace(/\\s+/g, '').trim()));
           if (!btn) return false;
           return Boolean(btn.disabled) || btn.classList.contains('birth-submit--disabled') || btn.classList.contains('van-button--disabled');
         })()`);
         if (submitDisabled) {
-          const preAction = await clickButtonByText(cdp, ['查看样证', '核对样证', '去签章', '去签名', '电子签章', '手写签名', '点击签章', '点击签名']);
+          const preTargets = ['去签章', '去签名', '电子签章', '手写签名', '查看样证', '核对样证'];
+          if (!tab8ViewedDetail) preTargets.push('查看详情');
+          const preAction = await clickButtonByText(cdp, preTargets);
           if (preAction) {
+            if (preAction === '查看详情') tab8ViewedDetail = true;
+            pageRetries.set('form-tab8', 1);
             onLog('info', `[附件与签章提交] 提交按钮置灰，先点击「${preAction}」`);
             await emitProgress(cdp, 'form-tab8', '附件与签章提交', `点击前置操作「${preAction}」`, onProgress);
-            await sleepWithAbort(1200, signal);
+            await sleepWithAbort(1400, signal);
             continue;
           }
         }
