@@ -2241,31 +2241,66 @@ export async function runMotherFormStateMachine(options: {
         const checkedCount = await checkVisibleAgreements(cdp);
         if (checkedCount > 0) {
           pageRetries.set('form-tab8', 1);
+          onLog('info', `[附件与签章提交] checkVisibleAgreements 已勾选 ${checkedCount} 项`);
           await emitProgress(cdp, 'form-tab8', '附件与签章提交', `已勾选 ${checkedCount} 项承诺/确认框`, onProgress);
           await sleepWithAbort(500, signal);
         } else if (!tab8AgreedCustom) {
-          const agreePos = await cdp.eval<{ found: boolean; x: number; y: number } | null>(`(() => {
+          const agreeInfo = await cdp.eval<{
+            found: boolean;
+            x: number;
+            y: number;
+            targetDesc: string;
+            rowHtml: string;
+          } | null>(`(() => {
             const isVis = el => {
               if (!el) return false;
               const r = el.getBoundingClientRect();
               const s = getComputedStyle(el);
               return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
             };
-            const el = Array.from(document.querySelectorAll('div, span, p, label')).find(
-              item => isVis(item) && item.children.length <= 2 && /我已知悉.*同意授权/.test((item.innerText || '').trim()),
-            );
-            if (!el) return { found: false, x: 0, y: 0 };
-            el.scrollIntoView({ block: 'center', behavior: 'instant' });
-            const r = el.getBoundingClientRect();
-            return { found: true, x: Math.round(r.left + 12), y: Math.round(r.top + r.height / 2) };
+            const matches = Array.from(document.querySelectorAll('div, span, p, label'))
+              .filter(item => isVis(item) && /我已知悉.*同意授权/.test((item.innerText || '').trim()));
+            const textEl = matches.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0];
+            if (!textEl) return { found: false, x: 0, y: 0, targetDesc: 'none', rowHtml: '' };
+            const row = textEl.parentElement || textEl;
+            const icon = Array.from(row.querySelectorAll('input[type="checkbox"], .van-checkbox, .van-checkbox__icon, .van-icon, i, img, svg, [class*="check"], [class*="agree"], [class*="icon"]'))
+              .find(el => isVis(el) && el.getBoundingClientRect().width <= 48 && el.getBoundingClientRect().height <= 48);
+            const clickTarget = icon || textEl;
+            clickTarget.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const r = clickTarget.getBoundingClientRect();
+            const x = icon ? Math.round(r.left + r.width / 2) : Math.round(r.left + 12);
+            const y = Math.round(r.top + r.height / 2);
+            return {
+              found: true,
+              x,
+              y,
+              targetDesc: clickTarget.tagName + '.' + String(clickTarget.className || '').trim().replace(/\\s+/g, '.'),
+              rowHtml: (row.outerHTML || '').replace(/\\s+/g, ' ').slice(0, 260),
+            };
           })()`);
-          if (agreePos?.found) {
+          if (agreeInfo?.found) {
             tab8AgreedCustom = true;
             pageRetries.set('form-tab8', 1);
             await sleepWithAbort(150, signal);
-            await dispatchPointerAction(cdp, { type: 'click', x: agreePos.x, y: agreePos.y });
+            await dispatchPointerAction(cdp, { type: 'click', x: agreeInfo.x, y: agreeInfo.y });
+            await sleepWithAbort(450, signal);
+            let stillDisabled = await cdp.eval<boolean>(`(() => {
+              const btn = Array.from(document.querySelectorAll('button, .van-button')).find(el => /^(提交|确认提交)$/.test((el.innerText || '').replace(/\\s+/g, '').trim()));
+              return Boolean(btn && (btn.disabled || btn.classList.contains('birth-submit--disabled') || btn.classList.contains('van-button--disabled')));
+            })()`);
+            if (stillDisabled) {
+              await dispatchTouchTap(cdp, agreeInfo.x, agreeInfo.y, signal);
+              await sleepWithAbort(450, signal);
+              stillDisabled = await cdp.eval<boolean>(`(() => {
+                const btn = Array.from(document.querySelectorAll('button, .van-button')).find(el => /^(提交|确认提交)$/.test((el.innerText || '').replace(/\\s+/g, '').trim()));
+                return Boolean(btn && (btn.disabled || btn.classList.contains('birth-submit--disabled') || btn.classList.contains('van-button--disabled')));
+              })()`);
+            }
+            onLog(
+              'info',
+              `[附件与签章提交] 点击同意授权(${agreeInfo.x},${agreeInfo.y}) target=${agreeInfo.targetDesc} submitDisabled=${stillDisabled} html=${agreeInfo.rowHtml}`,
+            );
             await emitProgress(cdp, 'form-tab8', '附件与签章提交', '已勾选「我已知悉，同意授权后台自动完成材料签署」', onProgress);
-            await sleepWithAbort(600, signal);
           }
         }
 
