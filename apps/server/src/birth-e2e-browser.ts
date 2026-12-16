@@ -1088,7 +1088,7 @@ async function fillEmptyPickersAndInputs(
     });
     if (onLog) onLog('info', `[Picker] 点击「${nextPicker.label}」(${clickX},${clickY})，接口 ${openRun.seenCount} 个(${openRun.elapsedMs}ms)`);
 
-    // 若点 <input> 未弹出浮层，兜底点击外层 .van-cell / .van-field（部分组件监听绑在外层）
+    // 若点 <input> 未弹出浮层，兜底点击右侧箭头/外层容器（部分组件监听绑在右侧图标或父容器上）
     const hasOpenedPopup = await cdp.eval<boolean>(`(() => {
       const isVis = el => {
         if (!el) return false;
@@ -1096,35 +1096,50 @@ async function fillEmptyPickersAndInputs(
         const s = getComputedStyle(el);
         return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
       };
-      return Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup'))
-        .some(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay') && !el.classList.contains('van-toast'));
+      const zOf = el => { const n = Number(getComputedStyle(el).zIndex); return Number.isFinite(n) ? n : 0; };
+      const named = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup, [class*="popup"], [class*="drawer"], [class*="sheet"]'))
+        .some(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay') && !el.classList.contains('van-toast') && el.getBoundingClientRect().height >= 100);
+      if (named) return true;
+      return Array.from(document.querySelectorAll('div, section')).some(el => {
+        if (!isVis(el) || el.classList.contains('van-dialog') || el.classList.contains('van-overlay') || el.classList.contains('van-toast')) return false;
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return s.position === 'fixed' && zOf(el) >= 50 && r.height >= 140 && r.width >= 240;
+      });
     })()`);
     if (!hasOpenedPopup) {
-      if (onLog) onLog('info', `[Picker] 「${nextPicker.label}」点 input 未见浮层，尝试兜底点外层 .van-cell`);
-      await runActionAndWaitForApis({
-        cdp,
-        signal,
-        trigger: async () => {
-          await cdp.eval(`(() => {
-            const targetLabel = ${JSON.stringify(nextPicker.label)};
-            const getLabel = el => {
-              let cur = el.parentElement;
-              for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
-                const t = (cur.innerText || '').replace(/\\s+/g, ' ').replace(/\\*/g, '').trim();
-                if (t && t !== '请选择' && t.length <= 60) return t;
-              }
-              return '下拉项';
-            };
-            const inp = Array.from(document.querySelectorAll('input[readonly].van-field__control, input[readonly][placeholder*="请选择"]'))
-              .find(item => !String(item.value || '').trim() && getLabel(item) === targetLabel);
-            const host = inp?.closest('.van-cell, .van-field') || inp;
-            if (host) host.click();
-          })()`);
-        },
-        maxWaitMs: 8_000,
-        settleMs: 380,
-        noApiGraceMs: 580,
-      });
+      if (onLog) onLog('info', `[Picker] 「${nextPicker.label}」点 input 未见浮层，尝试兜底点右侧图标/外层容器`);
+      const fallbackPos = await cdp.eval<{ x: number; y: number } | null>(`(() => {
+        const targetLabel = ${JSON.stringify(nextPicker.label)};
+        const getLabel = el => {
+          let cur = el.parentElement;
+          for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+            const t = (cur.innerText || '').replace(/\\s+/g, ' ').replace(/\\*/g, '').trim();
+            if (t && t !== '请选择' && t.length <= 60) return t;
+          }
+          return '下拉项';
+        };
+        const inp = Array.from(document.querySelectorAll('input[readonly].van-field__control, input[readonly][placeholder*="请选择"]'))
+          .find(item => !String(item.value || '').trim() && getLabel(item) === targetLabel);
+        if (!inp) return null;
+        const cell = inp.closest('.van-cell, .van-field');
+        const icon = cell?.querySelector('.van-field__right-icon, .van-cell__right-icon, .van-icon');
+        const target = icon || cell || inp;
+        const r = target.getBoundingClientRect();
+        if (cell?.parentElement) cell.parentElement.click();
+        if (cell) cell.click();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      if (fallbackPos) {
+        await runActionAndWaitForApis({
+          cdp,
+          signal,
+          trigger: () => dispatchPointerAction(cdp, { type: 'click', x: fallbackPos.x, y: fallbackPos.y }),
+          maxWaitMs: 8_000,
+          settleMs: 380,
+          noApiGraceMs: 650,
+        });
+      }
     }
 
     // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 16 步，按接口返回驱动）
@@ -1146,7 +1161,7 @@ async function fillEmptyPickersAndInputs(
           const n = Number(getComputedStyle(el).zIndex);
           return Number.isFinite(n) ? n : 0;
         };
-        const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup, [class*="popup"]'))
+        const namedPopups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup, [class*="popup"], [class*="drawer"], [class*="sheet"]'))
           .filter(el => {
             if (!isVis(el) || el.classList.contains('van-dialog') || el.classList.contains('van-overlay') || el.classList.contains('van-toast')) return false;
             const cls = typeof el.className === 'string' ? el.className : '';
@@ -1155,6 +1170,13 @@ async function fillEmptyPickersAndInputs(
             const pos = getComputedStyle(el).position;
             return (pos === 'fixed' || pos === 'absolute') && r.height >= 100 && r.width >= 200;
           });
+        const fixedPopups = namedPopups.length > 0 ? [] : Array.from(document.querySelectorAll('div, section')).filter(el => {
+          if (!isVis(el) || el.classList.contains('van-dialog') || el.classList.contains('van-overlay') || el.classList.contains('van-toast')) return false;
+          const s = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return s.position === 'fixed' && zOf(el) >= 50 && r.height >= 140 && r.width >= 240;
+        });
+        const popups = namedPopups.length > 0 ? namedPopups : fixedPopups;
         const popup = popups.sort((a, b) => zOf(b) - zOf(a))[0];
         if (!popup) return { kind: 'none', x: 0, y: 0, note: 'no-popup' };
 
@@ -1319,9 +1341,36 @@ async function fillEmptyPickersAndInputs(
       if (onLog) onLog('info', `[Picker] 已选择「${nextPicker.label}」= ${selectedValue}（${lastPickerNote}）`);
       if (onAction) await onAction(`已选择「${nextPicker.label}」= ${selectedValue}`);
     } else {
-      const warnMsg = `[Picker] 未选出「${nextPicker.label}」（${lastPickerNote}）`;
+      let extraDiag = '';
+      if (lastPickerNote === 'no-popup') {
+        extraDiag = await cdp.eval<string>(`(() => {
+          const targetLabel = ${JSON.stringify(nextPicker.label)};
+          const getLabel = el => {
+            let cur = el.parentElement;
+            for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+              const t = (cur.innerText || '').replace(/\\s+/g, ' ').replace(/\\*/g, '').trim();
+              if (t && t !== '请选择' && t.length <= 60) return t;
+            }
+            return '下拉项';
+          };
+          const inp = Array.from(document.querySelectorAll('input[readonly].van-field__control, input[readonly][placeholder*="请选择"]'))
+            .find(item => getLabel(item) === targetLabel);
+          const chain = [];
+          let cur = inp;
+          for (let i = 0; cur && i < 5; i++, cur = cur.parentElement) {
+            chain.push(cur.tagName + (cur.className ? '.' + String(cur.className).trim().replace(/\\s+/g, '.') : ''));
+          }
+          const fixed = Array.from(document.querySelectorAll('div, section')).filter(el => {
+            const r = el.getBoundingClientRect();
+            const s = getComputedStyle(el);
+            return s.position === 'fixed' && s.display !== 'none' && s.visibility !== 'hidden' && r.width > 30 && r.height > 30;
+          }).slice(0, 6).map(el => String(el.className || '').trim().slice(0, 40) + '(z=' + getComputedStyle(el).zIndex + ',' + Math.round(el.getBoundingClientRect().height) + 'px)');
+          return ' chain=[' + chain.join(' <- ') + '] fixed=[' + fixed.join(', ') + ']';
+        })()`);
+      }
+      const warnMsg = `[Picker] 未选出「${nextPicker.label}」（${lastPickerNote}）${extraDiag}`;
       if (onLog) onLog('warn', warnMsg);
-      if (onAction) await onAction(warnMsg);
+      if (onAction) await onAction(`未选出「${nextPicker.label}」（${lastPickerNote}）`);
     }
   }
 
