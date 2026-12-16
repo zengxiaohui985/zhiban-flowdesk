@@ -374,6 +374,7 @@ export type FormDomProbe = {
   }>;
   toasts?: string[];
   buttons: Array<{ text: string; tag: string; className: string; disabled: boolean }>;
+  pageTextSample?: string;
   recentApis?: Array<{ url: string; status: number; at: number }>;
 };
 
@@ -473,7 +474,7 @@ export async function inspectFormDom(cdp: CdpSession): Promise<FormDomProbe> {
         if (el.tagName === 'BUTTON' || el.classList.contains('van-button') || el.getAttribute('role') === 'button') return true;
         if (el.children.length > 0) return false;
         const t = (el.innerText || '').replace(/\\s+/g, '').trim();
-        return /^(核对银行账号|银行卡核验|校验|验证|去签章|查看样证|关闭样证|提交|确认提交)$/.test(t);
+        return /(核对银行账号|银行卡核验|去签章|去签名|电子签章|手写签名|查看样证|核对样证|关闭样证|确认无误|我已核对|提交|确认提交)/.test(t) && t.length <= 16;
       })
       .slice(0, 15)
       .map(el => ({
@@ -483,9 +484,11 @@ export async function inspectFormDom(cdp: CdpSession): Promise<FormDomProbe> {
         disabled: Boolean(el.disabled),
       }));
 
-    return { url: location.href || '', capturedAt: Date.now(), activeTabs, fields, pickers, popups, toasts, buttons };
+    const pageTextSample = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 600);
+
+    return { url: location.href || '', capturedAt: Date.now(), activeTabs, fields, pickers, popups, toasts, buttons, pageTextSample };
   })()`);
-  return res || { url: '', capturedAt: Date.now(), activeTabs: [], fields: [], pickers: [], popups: [], toasts: [], buttons: [] };
+  return res || { url: '', capturedAt: Date.now(), activeTabs: [], fields: [], pickers: [], popups: [], toasts: [], buttons: [], pageTextSample: '' };
 }
 
 export async function navigateAndWait(cdp: CdpSession, url: string, signal: AbortSignal, waitMs = 1800) {
@@ -1391,19 +1394,33 @@ export async function runMotherFormStateMachine(options: {
       };
 
       if (state.pageId === 'form-tab8') {
-        await clickButtonByText(cdp, ['关闭', '关闭样证']);
-        await sleepWithAbort(300, signal);
-        const signed = await clickButtonByText(cdp, ['去签章']);
-        if (signed) {
-          await emitProgress(cdp, 'form-tab8', '附件与签章提交', '点击「去签章」', onProgress);
-          await sleepWithAbort(1200, signal);
-          continue;
+        const closedModal = await clickButtonByText(cdp, ['关闭样证', '我已核对', '确认无误', '关闭']);
+        if (closedModal) {
+          await emitProgress(cdp, 'form-tab8', '附件与签章提交', `已确认「${closedModal}」`, onProgress);
+          await sleepWithAbort(500, signal);
         }
-        await checkVisibleAgreements(cdp);
-        await sleepWithAbort(350, signal);
+        const checkedCount = await checkVisibleAgreements(cdp);
+        if (checkedCount > 0) {
+          await emitProgress(cdp, 'form-tab8', '附件与签章提交', `已勾选 ${checkedCount} 项承诺/确认框`, onProgress);
+          await sleepWithAbort(400, signal);
+        }
+        const submitDisabled = await cdp.eval<boolean>(`(() => {
+          const btn = Array.from(document.querySelectorAll('button, .van-button')).find(el => /^(提交|确认提交)$/.test((el.innerText || '').replace(/\\s+/g, '').trim()));
+          if (!btn) return false;
+          return Boolean(btn.disabled) || btn.classList.contains('birth-submit--disabled') || btn.classList.contains('van-button--disabled');
+        })()`);
+        if (submitDisabled) {
+          const preAction = await clickButtonByText(cdp, ['查看样证', '核对样证', '去签章', '去签名', '电子签章', '手写签名', '点击签章', '点击签名']);
+          if (preAction) {
+            onLog('info', `[附件与签章提交] 提交按钮置灰，先点击「${preAction}」`);
+            await emitProgress(cdp, 'form-tab8', '附件与签章提交', `点击前置操作「${preAction}」`, onProgress);
+            await sleepWithAbort(1200, signal);
+            continue;
+          }
+        }
         const submitted = await clickButtonByText(cdp, ['提交', '提 交', '确认提交']);
-        onLog('info', `[附件与签章提交] ${submitted ? `点击「${submitted}」` : '等待提交按钮'}`);
-        await emitProgress(cdp, 'form-tab8', '附件与签章提交', submitted ? `点击「${submitted}」` : '核验提交状态', onProgress);
+        onLog('info', `[附件与签章提交] ${submitted ? `点击「${submitted}」` : '等待提交按钮解锁'}`);
+        await emitProgress(cdp, 'form-tab8', '附件与签章提交', submitted ? `点击「${submitted}」` : '提交按钮尚未解锁', onProgress);
         await sleepWithAbort(1800, signal);
         continue;
       }
