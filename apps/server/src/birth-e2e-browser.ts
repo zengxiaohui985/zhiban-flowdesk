@@ -1679,6 +1679,7 @@ export async function runMotherFormStateMachine(options: {
   let tab8ClickedPlus = false;
   let tab8ViewedDetail = false;
   let tab8AgreedCustom = false;
+  let motherSignDone = false;
 
   for (let tick = 0; tick < 65; tick++) {
     if (env === 'production' && isSaveHit()) {
@@ -1871,31 +1872,70 @@ export async function runMotherFormStateMachine(options: {
           continue;
         }
 
-        // 0.5) 若登记表 PDF 预览弹窗已打开（.tb-preview-mobile），优先点击「去签章 / 去签名 / 确认签署」
-        const previewSignBtn = await cdp.eval<string | null>(`(() => {
-          const isVis = el => {
-            if (!el) return false;
-            const r = el.getBoundingClientRect();
-            const s = getComputedStyle(el);
-            return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
-          };
-          const popup = Array.from(document.querySelectorAll('.van-popup--center, .tb-preview-mobile, .van-popup')).find(
-            el => isVis(el) && (el.classList.contains('tb-preview-mobile') || Boolean(el.querySelector('.tb-preview-mobile, #pdf-container'))),
-          );
-          if (!popup) return null;
-          const btns = Array.from(popup.querySelectorAll('button, .van-button, [role="button"]')).filter(isVis);
-          const target = btns.find(b => !b.disabled && /^(去签章|去签名|电子签章|手写签名|确认签署|关闭样证|我已核对|确认无误)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()));
-          if (!target) return null;
-          const label = (target.innerText || '').replace(/\\s+/g, '').trim();
-          target.click();
-          return label;
-        })()`);
-        if (previewSignBtn) {
-          pageRetries.set('form-tab8', 1);
-          onLog('info', `[附件与签章提交] 登记表预览弹窗已就绪，点击「${previewSignBtn}」`);
-          await emitProgress(cdp, 'form-tab8', '附件与签章提交', `登记表预览已生成，点击「${previewSignBtn}」`, onProgress);
-          await sleepWithAbort(1400, signal);
-          continue;
+        // 0.5) 签章完成后的已签 PDF 预览弹窗（.tb-upload-mobile__preview-pdf）直接点「返回」或关闭图标回到 Tab 8 提交页
+        if (motherSignDone) {
+          const closedSignedPreview = await cdp.eval<string | null>(`(() => {
+            const isVis = el => {
+              if (!el) return false;
+              const r = el.getBoundingClientRect();
+              const s = getComputedStyle(el);
+              return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+            };
+            const popup = Array.from(document.querySelectorAll('.tb-upload-mobile__preview-pdf, .van-popup--center')).find(
+              el => isVis(el) && (el.classList.contains('tb-upload-mobile__preview-pdf') || Boolean(el.querySelector('.tb-preview-mobile, #pdf-container'))),
+            );
+            if (!popup) return null;
+            const retBtn = Array.from(popup.querySelectorAll('button, .van-button')).find(
+              b => isVis(b) && !b.disabled && /^(返回|关闭|确定|完成)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()),
+            );
+            if (retBtn) {
+              const label = (retBtn.innerText || '').replace(/\\s+/g, '').trim();
+              retBtn.click();
+              return label;
+            }
+            const closeIcon = Array.from(document.querySelectorAll('.van-popup__close-icon')).find(isVis);
+            if (closeIcon) {
+              closeIcon.click();
+              return '关闭图标';
+            }
+            return null;
+          })()`);
+          if (closedSignedPreview) {
+            pageRetries.set('form-tab8', 1);
+            onLog('info', `[附件与签章提交] 签章已完成，关闭已签登记表预览（${closedSignedPreview}）`);
+            await emitProgress(cdp, 'form-tab8', '附件与签章提交', `签章完成，关闭预览（${closedSignedPreview}）`, onProgress);
+            await sleepWithAbort(800, signal);
+            continue;
+          }
+        }
+
+        // 0.6) 尚未签章且登记表 PDF 预览弹窗已打开（.tb-preview-mobile），优先点击「去签章 / 去签名 / 确认签署」
+        if (!motherSignDone) {
+          const previewSignBtn = await cdp.eval<string | null>(`(() => {
+            const isVis = el => {
+              if (!el) return false;
+              const r = el.getBoundingClientRect();
+              const s = getComputedStyle(el);
+              return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+            };
+            const popup = Array.from(document.querySelectorAll('.van-popup--center, .tb-preview-mobile, .van-popup')).find(
+              el => isVis(el) && (el.classList.contains('tb-preview-mobile') || Boolean(el.querySelector('.tb-preview-mobile, #pdf-container'))),
+            );
+            if (!popup) return null;
+            const btns = Array.from(popup.querySelectorAll('button, .van-button, [role="button"]')).filter(isVis);
+            const target = btns.find(b => !b.disabled && /^(去签章|去签名|电子签章|手写签名|确认签署|关闭样证|我已核对|确认无误)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()));
+            if (!target) return null;
+            const label = (target.innerText || '').replace(/\\s+/g, '').trim();
+            target.click();
+            return label;
+          })()`);
+          if (previewSignBtn) {
+            pageRetries.set('form-tab8', 1);
+            onLog('info', `[附件与签章提交] 登记表预览弹窗已就绪，点击「${previewSignBtn}」`);
+            await emitProgress(cdp, 'form-tab8', '附件与签章提交', `登记表预览已生成，点击「${previewSignBtn}」`, onProgress);
+            await sleepWithAbort(1400, signal);
+            continue;
+          }
         }
 
         const closedModal = await clickButtonByText(cdp, ['关闭样证', '我已核对', '确认无误', '关闭']);
@@ -2251,10 +2291,17 @@ export async function runMotherFormStateMachine(options: {
           await sleepWithAbort(2000, signal);
           continue;
         }
-        const submitted = await clickButtonByText(cdp, ['提交', '提 交', '确认提交']);
-        onLog('info', `[附件与签章提交] ${submitted ? `点击「${submitted}」` : '等待提交按钮解锁'}`);
+        const submitRun = await runActionAndWaitForApis({
+          cdp,
+          signal,
+          trigger: () => clickButtonByText(cdp, ['提交', '提 交', '确认提交']),
+          maxWaitMs: 30_000,
+          settleMs: 900,
+          noApiGraceMs: 2_000,
+        });
+        const submitted = submitRun.result;
+        onLog('info', `[附件与签章提交] ${submitted ? `点击「${submitted}」，接口 ${submitRun.seenCount} 个(${submitRun.elapsedMs}ms)` : '等待提交按钮解锁'}`);
         await emitProgress(cdp, 'form-tab8', '附件与签章提交', submitted ? `点击「${submitted}」` : '提交按钮尚未解锁', onProgress);
-        await sleepWithAbort(2200, signal);
         continue;
       }
 
@@ -2344,13 +2391,17 @@ export async function runMotherFormStateMachine(options: {
             target.click();
             return label;
           })()`),
-        maxWaitMs: 12_000,
-        settleMs: 600,
-        noApiGraceMs: 1_500,
+        maxWaitMs: 60_000,
+        settleMs: 1_000,
+        noApiGraceMs: 2_000,
       });
       const clicked = signRun.result || (await clickButtonByText(cdp, ['提 交', '确定', '确认签章']));
+      if (signRun.seenCount > 0) {
+        motherSignDone = true;
+        pageRetries.set('sign-pad', 1);
+      }
       onLog('info', `[母亲电子签章] 画布绘制=${drawn}，点击「${clicked || '未解锁'}」，接口 ${signRun.seenCount} 个(${signRun.elapsedMs}ms)`);
-      await emitProgress(cdp, 'sign-pad', '母亲电子签章', clicked ? `已完成手写签名并点击「${clicked}」` : '已完成手写签名，等待提交按钮解锁', onProgress);
+      await emitProgress(cdp, 'sign-pad', '母亲电子签章', clicked ? `已完成手写签名并提交（耗时 ${(signRun.elapsedMs / 1000).toFixed(1)}s）` : '已完成手写签名，等待提交按钮解锁', onProgress);
       continue;
     }
 
@@ -2450,9 +2501,9 @@ export async function runFatherSignStateMachine(options: {
             target.click();
             return label;
           })()`),
-        maxWaitMs: 12_000,
-        settleMs: 600,
-        noApiGraceMs: 1_500,
+        maxWaitMs: 45_000,
+        settleMs: 900,
+        noApiGraceMs: 2_000,
       });
       const clicked = signRun.result || (await clickButtonByText(cdp, ['提 交', '提交', '确认签章']));
       onLog('info', `[手写签名板] 画布绘制=${drawn}，点击「${clicked || '未解锁'}」，接口 ${signRun.seenCount} 个(${signRun.elapsedMs}ms)`);
