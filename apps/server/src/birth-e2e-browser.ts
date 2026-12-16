@@ -1015,9 +1015,9 @@ async function fillEmptyPickersAndInputs(
     await dispatchPointerAction(cdp, { type: 'click', x: clickX, y: clickY });
     await sleepWithAbort(580, signal);
 
-    // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 4 步）
-    for (let level = 0; level < 4; level++) {
-      const action = await cdp.eval<{ kind: 'none' | 'confirm' | 'option'; x: number; y: number } | null>(`(() => {
+    // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 6 层级联）
+    for (let level = 0; level < 6; level++) {
+      const action = await cdp.eval<{ kind: 'none' | 'confirm' | 'cascader' | 'option'; x: number; y: number } | null>(`(() => {
         const level = ${level};
         const isVis = el => {
           if (!el) return false;
@@ -1053,14 +1053,37 @@ async function fillEmptyPickersAndInputs(
           return { kind: 'option', ...center(searchItems[0]) };
         }
 
-        // 3) 级联 / 列表选择器：若非级联且已点选过一轮且存在「完成/确认」，则直接确认关闭
-        const isCascader = Boolean(popup.querySelector('.van-cascader, .van-cascader__option'));
-        if (!isCascader && level >= 1 && confirmBtn) {
+        // 3) 级联选择器（van-cascader / tb-addr-cascade-mobile__popup）：只从当前横向可视面板内选，优先选「上海市」
+        const cascaderRoot = popup.classList.contains('van-cascader') ? popup : popup.querySelector('.van-cascader');
+        if (cascaderRoot) {
+          const pr = popup.getBoundingClientRect();
+          const activePaneOpts = Array.from(cascaderRoot.querySelectorAll('.van-cascader__option')).filter(el => {
+            if (!isVis(el)) return false;
+            const r = el.getBoundingClientRect();
+            const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+            return (
+              t &&
+              r.left >= -2 &&
+              r.right <= window.innerWidth + 2 &&
+              r.top >= pr.top + 36 &&
+              r.bottom <= window.innerHeight + 2
+            );
+          });
+          if (activePaneOpts.length > 0) {
+            const preferred = activePaneOpts.find(el => (el.innerText || '').trim() === '上海市') || activePaneOpts[0];
+            return { kind: 'cascader', ...center(preferred) };
+          }
+        }
+
+        // 4) 其他列表选择器：若非级联且已点选过一轮且存在「完成/确认」，则直接确认关闭
+        if (!cascaderRoot && level >= 1 && confirmBtn) {
           return { kind: 'confirm', ...center(confirmBtn) };
         }
         const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-action-sheet__item, .van-cell, li, [role="option"]'))
           .find(el => {
             if (!isVis(el) || el.classList.contains('van-field')) return false;
+            const r = el.getBoundingClientRect();
+            if (r.left < -2 || r.right > window.innerWidth + 2) return false;
             const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
             return t && !/^(请选择|取消|关闭|清空|确认|确定|完成)$/.test(t);
           });
@@ -1076,7 +1099,7 @@ async function fillEmptyPickersAndInputs(
 
       if (!action || action.kind === 'none') break;
       await dispatchPointerAction(cdp, { type: 'click', x: action.x, y: action.y });
-      await sleepWithAbort(420, signal);
+      await sleepWithAbort(action.kind === 'cascader' ? 750 : 420, signal);
       if (action.kind === 'confirm') break;
     }
 
@@ -1483,11 +1506,19 @@ export async function runMotherFormStateMachine(options: {
             pageRetries.set('form-tab8', 1);
             await sleepWithAbort(180, signal);
 
-            // 通过 CDP Network 实时监听点击「+」后触发的后端生成接口：接口一返回立即继续，无接口 4s 提前结束，最长兜底 35s
+            // 精准监听套打生成接口 POST /api/v1/born/mother/print（同时兼容兜底在途业务接口）
+            const PRINT_API_PATH = '/api/v1/born/mother/print';
+            let printReqId = '';
+            let printFinishedAt = 0;
+            let printBodyChecked = false;
+            let printFailedMsg = '';
+            let printSuccessSummary = '';
+
             const inFlight = new Map<string, string>();
             let seenApiCount = 0;
             let lastApiFinishedAt = 0;
             let failedApiMsg = '';
+
             const toShortApi = (rawUrl: string) => {
               try {
                 const u = new URL(rawUrl);
@@ -1508,58 +1539,134 @@ export async function runMotherFormStateMachine(options: {
               if (reqId && req?.url && isTrackedApi(req.url, type)) {
                 seenApiCount += 1;
                 inFlight.set(reqId, toShortApi(req.url));
+                if (req.url.includes(PRINT_API_PATH)) {
+                  printReqId = reqId;
+                  printFinishedAt = 0;
+                  printBodyChecked = false;
+                }
               }
             });
             const offResp = cdp.on('Network.responseReceived', params => {
               const reqId = String(params.requestId || '');
               const resp = params.response as { url?: string; status?: number } | undefined;
               if (reqId && inFlight.has(reqId) && resp && typeof resp.status === 'number' && resp.status >= 400) {
-                failedApiMsg = `${inFlight.get(reqId)} 返回 HTTP ${resp.status}`;
+                const err = `${inFlight.get(reqId)} 返回 HTTP ${resp.status}`;
+                if (reqId === printReqId) printFailedMsg = err;
+                else failedApiMsg = err;
               }
             });
             const offDone = cdp.on('Network.loadingFinished', params => {
               const reqId = String(params.requestId || '');
               if (reqId && inFlight.delete(reqId)) {
-                lastApiFinishedAt = Date.now();
+                const now = Date.now();
+                lastApiFinishedAt = now;
+                if (reqId === printReqId) {
+                  printFinishedAt = now;
+                }
               }
             });
             const offFail = cdp.on('Network.loadingFailed', params => {
               const reqId = String(params.requestId || '');
               if (reqId && inFlight.has(reqId)) {
-                failedApiMsg = `${inFlight.get(reqId)} 请求失败（${String(params.errorText || 'network error')}）`;
+                const err = `${inFlight.get(reqId)} 请求失败（${String(params.errorText || 'network error')}）`;
+                if (reqId === printReqId) printFailedMsg = err;
+                else failedApiMsg = err;
                 inFlight.delete(reqId);
-                lastApiFinishedAt = Date.now();
+                const now = Date.now();
+                lastApiFinishedAt = now;
+                if (reqId === printReqId) printFinishedAt = now;
               }
             });
 
             try {
               await dispatchPointerAction(cdp, { type: 'click', x: plusPos.x, y: plusPos.y });
-              onLog('info', '[附件与签章提交] 已点击「+」，正在监听登记表生成接口…');
-              await emitProgress(cdp, 'form-tab8', '附件与签章提交', '已点击「+」，等待生成登记表接口返回…', onProgress);
+              onLog('info', `[附件与签章提交] 已点击「+」，正在监听套打接口 ${PRINT_API_PATH}`);
+              await emitProgress(cdp, 'form-tab8', '附件与签章提交', '已点击「+」，监听 /born/mother/print 套打接口…', onProgress);
 
               const waitStart = Date.now();
               let lastReportedSec = -1;
-              while (Date.now() - waitStart < 35_000) {
+              // 只要检测到 /born/mother/print 发出，耐心等待其返回（最长 60s）；未发出则 4.5s 提前退出
+              while (Date.now() - waitStart < (printReqId ? 60_000 : 35_000)) {
                 await sleepWithAbort(500, signal);
                 const elapsedMs = Date.now() - waitStart;
                 const elapsedSec = Math.round(elapsedMs / 1000);
 
-                if (failedApiMsg) {
-                  const msg = `[附件与签章提交] 生成登记表接口异常：${failedApiMsg}`;
+                if (printFailedMsg || failedApiMsg) {
+                  const errText = printFailedMsg || failedApiMsg;
+                  const msg = `[附件与签章提交] 套打生成接口异常：${errText}`;
                   onLog('warn', msg);
-                  await emitProgress(cdp, 'form-tab8', '附件与签章提交', `接口异常熔断：${failedApiMsg}`, onProgress);
+                  await emitProgress(cdp, 'form-tab8', '附件与签章提交', `接口异常熔断：${errText}`, onProgress);
                   throw new Error(msg);
                 }
 
-                // 接口已全部返回并留 600ms 给前端渲染，立即结束等待
-                if (seenApiCount > 0 && inFlight.size === 0 && lastApiFinishedAt > 0 && Date.now() - lastApiFinishedAt >= 600) {
-                  onLog('info', `[附件与签章提交] 登记表生成接口已全部返回（共 ${seenApiCount} 个，耗时 ${elapsedSec}s）`);
+                // 1) 精准命中 /api/v1/born/mother/print 完成：读取响应体校验 errorCode/result 与 data.files[].success
+                if (printReqId && printFinishedAt > 0 && !printBodyChecked) {
+                  printBodyChecked = true;
+                  try {
+                    const bodyRes = await cdp.send<{ body?: string; base64Encoded?: boolean }>('Network.getResponseBody', {
+                      requestId: printReqId,
+                    });
+                    const rawText = bodyRes?.body
+                      ? (bodyRes.base64Encoded ? Buffer.from(bodyRes.body, 'base64').toString('utf8') : bodyRes.body)
+                      : '';
+                    if (rawText) {
+                      const json = JSON.parse(rawText) as {
+                        errorCode?: number | string;
+                        result?: number | string;
+                        message?: string;
+                        errMsg?: string | null;
+                        data?: {
+                          files?: Array<{ templateId?: string; fileId?: string; fileName?: string; success?: boolean; message?: string }>;
+                        };
+                      };
+                      const codeBad =
+                        json.errorCode !== undefined &&
+                        json.errorCode !== 0 &&
+                        json.errorCode !== '0' &&
+                        json.errorCode !== 200;
+                      const resultBad =
+                        json.result !== undefined && json.result !== 0 && json.result !== '0';
+                      if (codeBad || resultBad) {
+                        const reason = json.errMsg || json.message || `errorCode=${json.errorCode}, result=${json.result}`;
+                        throw new Error(`[附件与签章提交] /born/mother/print 返回业务错误：${reason}`);
+                      }
+                      const files = Array.isArray(json.data?.files) ? json.data.files : [];
+                      const failedFile = files.find(f => f && f.success === false);
+                      if (failedFile) {
+                        const name = failedFile.fileName || failedFile.templateId || '套打文件';
+                        throw new Error(`[附件与签章提交] 套打文件「${name}」生成失败：${failedFile.message || 'success=false'}`);
+                      }
+                      const names = files.map(f => f.fileName || f.templateId).filter(Boolean).slice(0, 2).join('、');
+                      printSuccessSummary = names || `共 ${files.length} 份文件`;
+                    }
+                  } catch (bodyErr) {
+                    if (bodyErr instanceof Error && bodyErr.message.startsWith('[附件与签章提交]')) {
+                      onLog('warn', bodyErr.message);
+                      await emitProgress(cdp, 'form-tab8', '附件与签章提交', bodyErr.message, onProgress);
+                      throw bodyErr;
+                    }
+                    // 非 JSON 或读取响应体失败时，继续按 HTTP 200 放行
+                  }
+                }
+
+                if (printReqId && printFinishedAt > 0 && Date.now() - printFinishedAt >= 600) {
+                  const detail = printSuccessSummary
+                    ? `套打生成成功（${printSuccessSummary}，耗时 ${elapsedSec}s）`
+                    : `套打接口已返回（耗时 ${elapsedSec}s）`;
+                  onLog('info', `[附件与签章提交] ${detail}`);
+                  await emitProgress(cdp, 'form-tab8', '附件与签章提交', detail, onProgress);
+                  break;
+                }
+
+                // 2) 若未命中 print 但有其他接口全部返回，留 600ms 渲染后退出
+                if (!printReqId && seenApiCount > 0 && inFlight.size === 0 && lastApiFinishedAt > 0 && Date.now() - lastApiFinishedAt >= 600) {
+                  onLog('info', `[附件与签章提交] 登记表相关接口已全部返回（共 ${seenApiCount} 个，耗时 ${elapsedSec}s）`);
                   await emitProgress(cdp, 'form-tab8', '附件与签章提交', `登记表接口已返回（耗时 ${elapsedSec}s）`, onProgress);
                   break;
                 }
 
-                // 若点击 4 秒内没有触发任何后端接口，直接提前退出等待进入下一步判断
-                if (seenApiCount === 0 && elapsedMs >= 4_000) {
+                // 3) 若点击 4.5 秒内未触发任何接口，提前结束等待继续推进
+                if (seenApiCount === 0 && elapsedMs >= 4_500) {
                   onLog('info', '[附件与签章提交] 未检测到挂起接口，结束等待继续推进');
                   break;
                 }
@@ -1604,7 +1711,7 @@ export async function runMotherFormStateMachine(options: {
                   await emitProgress(cdp, 'form-tab8', '附件与签章提交', `生成异常熔断：${genState.dialogText}`, onProgress);
                   throw new Error(msg);
                 }
-                if (genState?.hasCanvas || genState?.hasPreviewOrModal || genState?.submitUnlocked) {
+                if (!printReqId && (genState?.hasCanvas || genState?.hasPreviewOrModal || genState?.submitUnlocked)) {
                   onLog('info', `[附件与签章提交] 页面已就绪（耗时 ${elapsedSec}s）`);
                   await emitProgress(cdp, 'form-tab8', '附件与签章提交', `登记表已就绪（耗时 ${elapsedSec}s）`, onProgress);
                   break;
@@ -1612,10 +1719,14 @@ export async function runMotherFormStateMachine(options: {
 
                 if (elapsedSec >= 2 && elapsedSec !== lastReportedSec && elapsedSec % 2 === 0) {
                   lastReportedSec = elapsedSec;
-                  const activeApi = Array.from(inFlight.values())[0];
-                  const label = activeApi
-                    ? `等待接口 ${activeApi} 返回（已耗时 ${elapsedSec}s）`
-                    : `等待登记表生成（已耗时 ${elapsedSec}s）`;
+                  const label = printReqId
+                    ? `等待套打接口 /mother/print 返回（已耗时 ${elapsedSec}s）`
+                    : (() => {
+                        const activeApi = Array.from(inFlight.values())[0];
+                        return activeApi
+                          ? `等待接口 ${activeApi} 返回（已耗时 ${elapsedSec}s）`
+                          : `等待登记表生成（已耗时 ${elapsedSec}s）`;
+                      })();
                   await emitProgress(cdp, 'form-tab8', '附件与签章提交', label, onProgress);
                 }
               }
