@@ -349,6 +349,13 @@ export type FormDomProbe = {
   url: string;
   capturedAt: number;
   activeTabs: Array<{ text: string; className: string; bg: string; rect: { x: number; y: number; w: number; h: number } }>;
+  fields?: Array<{
+    label: string;
+    value: string;
+    placeholder: string;
+    readOnly: boolean;
+    error: string;
+  }>;
   pickers: Array<{
     label: string;
     text: string;
@@ -365,7 +372,9 @@ export type FormDomProbe = {
     textSample: string;
     outerHtmlSample: string;
   }>;
+  toasts?: string[];
   buttons: Array<{ text: string; tag: string; className: string; disabled: boolean }>;
+  recentApis?: Array<{ url: string; status: number; at: number }>;
 };
 
 export async function inspectFormDom(cdp: CdpSession): Promise<FormDomProbe> {
@@ -435,8 +444,37 @@ export async function inspectFormDom(cdp: CdpSession): Promise<FormDomProbe> {
         outerHtmlSample: (el.outerHTML || '').slice(0, 360),
       }));
 
-    const buttons = Array.from(document.querySelectorAll('button, [role="button"], .van-button'))
+    const fields = Array.from(document.querySelectorAll('.van-field, .van-cell'))
+      .filter(el => isVis(el) && el.querySelector('input, textarea, .van-field__error-message'))
+      .slice(0, 25)
+      .map(el => {
+        const inp = el.querySelector('input, textarea');
+        const labelEl = el.querySelector('.van-field__label, .van-cell__title, label');
+        const errEl = el.querySelector('.van-field__error-message, [class*="error"]');
+        return {
+          label: (labelEl?.innerText || '').replace(/\\s+/g, ' ').trim(),
+          value: String(inp?.value || '').trim(),
+          placeholder: inp?.getAttribute?.('placeholder') || '',
+          readOnly: Boolean(inp?.readOnly),
+          error: (errEl?.innerText || '').replace(/\\s+/g, ' ').trim(),
+        };
+      })
+      .filter(f => f.label || f.error || f.placeholder);
+
+    const toasts = Array.from(document.querySelectorAll('.van-toast, .van-notify, .van-field__error-message'))
       .filter(isVis)
+      .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim())
+      .filter(Boolean)
+      .slice(0, 6);
+
+    const buttons = Array.from(document.querySelectorAll('button, [role="button"], .van-button, span, div, a'))
+      .filter(el => {
+        if (!isVis(el)) return false;
+        if (el.tagName === 'BUTTON' || el.classList.contains('van-button') || el.getAttribute('role') === 'button') return true;
+        if (el.children.length > 0) return false;
+        const t = (el.innerText || '').replace(/\\s+/g, '').trim();
+        return /^(核对银行账号|银行卡核验|校验|验证|去签章|查看样证|关闭样证|提交|确认提交)$/.test(t);
+      })
       .slice(0, 15)
       .map(el => ({
         text: (el.innerText || '').replace(/\\s+/g, ' ').trim(),
@@ -445,9 +483,9 @@ export async function inspectFormDom(cdp: CdpSession): Promise<FormDomProbe> {
         disabled: Boolean(el.disabled),
       }));
 
-    return { url: location.href || '', capturedAt: Date.now(), activeTabs, pickers, popups, buttons };
+    return { url: location.href || '', capturedAt: Date.now(), activeTabs, fields, pickers, popups, toasts, buttons };
   })()`);
-  return res || { url: '', capturedAt: Date.now(), activeTabs: [], pickers: [], popups: [], buttons: [] };
+  return res || { url: '', capturedAt: Date.now(), activeTabs: [], fields: [], pickers: [], popups: [], toasts: [], buttons: [] };
 }
 
 export async function navigateAndWait(cdp: CdpSession, url: string, signal: AbortSignal, waitMs = 1800) {

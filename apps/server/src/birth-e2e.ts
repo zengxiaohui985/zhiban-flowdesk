@@ -818,6 +818,7 @@ export function createBirthE2eRunner(options: {
     const browser = await launchLocalChrome({ env: run.env, headed: opts.headed, customChromePath: customExe });
     let failedKeepOpen = false;
     let stopScreencast: (() => Promise<void>) | null = null;
+    const recentApis: Array<{ url: string; status: number; at: number }> = [];
     try {
       const { cdp } = browser;
       activeCdp = cdp;
@@ -890,7 +891,14 @@ export function createBirthE2eRunner(options: {
 
         let saveHit = false;
         cdp.on('Network.responseReceived', params => {
-          const resp = params.response as { url?: string; status?: number } | undefined;
+          const resp = params.response as { url?: string; status?: number; mimeType?: string } | undefined;
+          const type = String(params.type || '');
+          if (resp?.url && (type === 'XHR' || type === 'Fetch' || resp.url.includes('/api/') || resp.url.includes('onething'))) {
+            if (!/\.(js|css|png|jpg|jpeg|svg|woff2?|ico)(\?|$)/i.test(resp.url)) {
+              recentApis.push({ url: resp.url.slice(0, 180), status: Number(resp.status || 0), at: Date.now() });
+              if (recentApis.length > 15) recentApis.shift();
+            }
+          }
           if (resp?.url?.includes('saveBornData') && resp.status === 200) {
             saveHit = true;
             pushLog(run, 'info', '捕获到 saveBornData HTTP 200 响应', 'mother_submit');
@@ -972,6 +980,7 @@ export function createBirthE2eRunner(options: {
     } catch (err) {
       try {
         const probe = await inspectFormDom(browser.cdp);
+        probe.recentApis = recentApis.slice(-10);
         domProbes.set(run.id, probe);
       } catch {
         // ignore probe error
