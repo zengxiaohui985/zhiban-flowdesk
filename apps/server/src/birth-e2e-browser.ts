@@ -909,6 +909,7 @@ async function runActionAndWaitForApis<T>(options: {
 
   const isMatch = (url: string, type: string) => {
     if (!url || /\.(js|css|png|jpg|jpeg|svg|woff2?|ico)(\?|$)/i.test(url)) return false;
+    if (/(accessLog|bury|track|monitor|analytics|metrics|beacon|reportLog|behaviorLog)/i.test(url)) return false;
     if (urlPatterns && urlPatterns.length > 0) {
       return urlPatterns.some(p => url.includes(p));
     }
@@ -1914,8 +1915,11 @@ export async function runMotherFormStateMachine(options: {
                 return rawUrl.slice(-40);
               }
             };
+            const isIgnoredAuxApi = (url: string) =>
+              /(accessLog|bury|track|monitor|analytics|metrics|beacon|reportLog|behaviorLog)/i.test(url);
             const isTrackedApi = (url: string, type: string) => {
               if (!url || /\.(js|css|png|jpg|jpeg|svg|woff2?|ico)(\?|$)/i.test(url)) return false;
+              if (isIgnoredAuxApi(url)) return false;
               return type === 'XHR' || type === 'Fetch' || url.includes('/api/') || url.includes('onething') || url.includes('born');
             };
             const offReq = cdp.on('Network.requestWillBeSent', params => {
@@ -1937,8 +1941,13 @@ export async function runMotherFormStateMachine(options: {
               const resp = params.response as { url?: string; status?: number } | undefined;
               if (reqId && inFlight.has(reqId) && resp && typeof resp.status === 'number' && resp.status >= 400) {
                 const err = `${inFlight.get(reqId)} 返回 HTTP ${resp.status}`;
-                if (reqId === printReqId) printFailedMsg = err;
-                else failedApiMsg = err;
+                if (reqId === printReqId) {
+                  printFailedMsg = err;
+                } else if (resp.url && /\/born\/|\/onething-born/.test(resp.url)) {
+                  failedApiMsg = err;
+                } else {
+                  onLog('warn', `[附件与签章提交] 忽略非业务辅助接口异常：${err}`);
+                }
               }
             });
             const offDone = cdp.on('Network.loadingFinished', params => {
