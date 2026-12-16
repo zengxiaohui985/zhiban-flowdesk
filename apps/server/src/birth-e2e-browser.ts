@@ -928,6 +928,7 @@ async function fillEmptyPickersAndInputs(
   signal: AbortSignal,
   defaults: Record<string, string>,
   onAction?: (text: string) => Promise<void>,
+  onLog?: (level: 'info' | 'warn', msg: string) => void,
 ): Promise<number> {
   let filled = 0;
 
@@ -1086,6 +1087,44 @@ async function fillEmptyPickersAndInputs(
       noApiGraceMs: 580,
     });
 
+    // 若点 <input> 未弹出浮层，兜底点击外层 .van-cell / .van-field（部分组件监听绑在外层）
+    const hasOpenedPopup = await cdp.eval<boolean>(`(() => {
+      const isVis = el => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+      };
+      return Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup'))
+        .some(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay') && !el.classList.contains('van-toast'));
+    })()`);
+    if (!hasOpenedPopup) {
+      await runActionAndWaitForApis({
+        cdp,
+        signal,
+        trigger: async () => {
+          await cdp.eval(`(() => {
+            const targetLabel = ${JSON.stringify(nextPicker.label)};
+            const getLabel = el => {
+              let cur = el.parentElement;
+              for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+                const t = (cur.innerText || '').replace(/\\s+/g, ' ').replace(/\\*/g, '').trim();
+                if (t && t !== '请选择' && t.length <= 60) return t;
+              }
+              return '下拉项';
+            };
+            const inp = Array.from(document.querySelectorAll('input[readonly].van-field__control, input[readonly][placeholder*="请选择"]'))
+              .find(item => !String(item.value || '').trim() && getLabel(item) === targetLabel);
+            const host = inp?.closest('.van-cell, .van-field') || inp;
+            if (host) host.click();
+          })()`);
+        },
+        maxWaitMs: 8_000,
+        settleMs: 380,
+        noApiGraceMs: 580,
+      });
+    }
+
     // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 16 步，按接口返回驱动）
     let lastPickerNote = 'no-popup';
     for (let level = 0; level < 16; level++) {
@@ -1101,6 +1140,10 @@ async function fillEmptyPickersAndInputs(
           const r = el.getBoundingClientRect();
           return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
         };
+        const zOf = el => {
+          const n = Number(getComputedStyle(el).zIndex);
+          return Number.isFinite(n) ? n : 0;
+        };
         const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup, [class*="popup"]'))
           .filter(el => {
             if (!isVis(el) || el.classList.contains('van-dialog') || el.classList.contains('van-overlay') || el.classList.contains('van-toast')) return false;
@@ -1110,13 +1153,20 @@ async function fillEmptyPickersAndInputs(
             const pos = getComputedStyle(el).position;
             return (pos === 'fixed' || pos === 'absolute') && r.height >= 100 && r.width >= 200;
           });
-        const popup = popups.sort((a, b) => Number(getComputedStyle(b).zIndex || 0) - Number(getComputedStyle(a).zIndex || 0))[0];
+        const popup = popups.sort((a, b) => zOf(b) - zOf(a))[0];
         if (!popup) return { kind: 'none', x: 0, y: 0, note: 'no-popup' };
 
         const popupCls = (typeof popup.className === 'string' ? popup.className : '').slice(0, 60);
+        const popupSample = (popup.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
 
         const confirmBtn = Array.from(popup.querySelectorAll('.van-picker__confirm, .van-nav-bar__right .van-nav-bar__text, .van-nav-bar__right, button, span, div, a'))
-          .find(el => isVis(el) && el.children.length === 0 && /^(确认|确定|完成)$/.test((el.innerText || '').trim()));
+          .find(el => {
+            if (!isVis(el)) return false;
+            const txt = (el.innerText || '').replace(/\\s+/g, '').trim();
+            if (!/^(确认|确定|完成)$/.test(txt)) return false;
+            if (el.classList.contains('van-picker__confirm') || el.classList.contains('van-nav-bar__right')) return true;
+            return el.children.length === 0;
+          });
 
         // 1) 滚轮选择器（van-picker / 多列联动）：先确认不在 loading 且选项已加载，若当前项是「请选择」则先点真实项，再点「确认 / 完成」
         const wheelCols = Array.from(popup.querySelectorAll('.van-picker-column')).filter(isVis);
@@ -1204,7 +1254,7 @@ async function fillEmptyPickersAndInputs(
         if (confirmBtn) {
           return { kind: 'confirm', ...center(confirmBtn), note: 'fallback-confirm' };
         }
-        return { kind: 'none', x: 0, y: 0, note: 'unmatched:' + popupCls };
+        return { kind: 'none', x: 0, y: 0, note: 'unmatched:' + popupCls + '|' + popupSample };
       })()`);
 
       if (action?.note) lastPickerNote = action.note;
@@ -1265,8 +1315,10 @@ async function fillEmptyPickersAndInputs(
     if (selectedValue) {
       filled += 1;
       if (onAction) await onAction(`已选择「${nextPicker.label}」= ${selectedValue}`);
-    } else if (onAction) {
-      await onAction(`未选出「${nextPicker.label}」（${lastPickerNote}）`);
+    } else {
+      const warnMsg = `未选出「${nextPicker.label}」（${lastPickerNote}）`;
+      if (onLog) onLog('warn', warnMsg);
+      if (onAction) await onAction(warnMsg);
     }
   }
 
@@ -1946,9 +1998,15 @@ export async function runMotherFormStateMachine(options: {
         continue;
       }
 
-      const filledCount = await fillEmptyPickersAndInputs(cdp, signal, defaults, async actionText => {
-        await emitProgress(cdp, state.pageId, state.pageTitle, actionText, onProgress);
-      });
+      const filledCount = await fillEmptyPickersAndInputs(
+        cdp,
+        signal,
+        defaults,
+        async actionText => {
+          await emitProgress(cdp, state.pageId, state.pageTitle, actionText, onProgress);
+        },
+        onLog,
+      );
       if (filledCount > 0 && retries < 3) {
         pageRetries.set(state.pageId, 1);
       }
