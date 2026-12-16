@@ -351,6 +351,41 @@ export async function dispatchPointerAction(cdp: CdpSession, input: BrowserInter
   }
 }
 
+async function dispatchTouchTap(cdp: CdpSession, x: number, y: number, signal: AbortSignal): Promise<void> {
+  const tx = Math.max(0, Math.min(402, Math.round(x)));
+  const ty = Math.max(0, Math.min(844, Math.round(y)));
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: tx, y: ty, radiusX: 1, radiusY: 1, force: 1, id: 1 }],
+  });
+  await sleepWithAbort(45, signal);
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    touchPoints: [],
+  });
+}
+
+async function hasVisiblePickerPopup(cdp: CdpSession): Promise<boolean> {
+  return cdp.eval<boolean>(`(() => {
+    const isVis = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+    };
+    const zOf = el => { const n = Number(getComputedStyle(el).zIndex); return Number.isFinite(n) ? n : 0; };
+    const named = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup, [class*="popup"], [class*="drawer"], [class*="sheet"]'))
+      .some(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay') && !el.classList.contains('van-toast') && el.getBoundingClientRect().height >= 80);
+    if (named) return true;
+    return Array.from(document.querySelectorAll('div, section')).some(el => {
+      if (!isVis(el) || el.classList.contains('van-dialog') || el.classList.contains('van-overlay') || el.classList.contains('van-toast')) return false;
+      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return s.position === 'fixed' && zOf(el) >= 50 && r.height >= 140 && r.width >= 240;
+    });
+  })()`);
+}
+
 export type FormDomProbe = {
   url: string;
   capturedAt: number;
@@ -1088,28 +1123,25 @@ async function fillEmptyPickersAndInputs(
     });
     if (onLog) onLog('info', `[Picker] 点击「${nextPicker.label}」(${clickX},${clickY})，接口 ${openRun.seenCount} 个(${openRun.elapsedMs}ms)`);
 
-    // 若点 <input> 未弹出浮层，兜底点击右侧箭头/外层容器（部分组件监听绑在右侧图标或父容器上）
-    const hasOpenedPopup = await cdp.eval<boolean>(`(() => {
-      const isVis = el => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        const s = getComputedStyle(el);
-        return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
-      };
-      const zOf = el => { const n = Number(getComputedStyle(el).zIndex); return Number.isFinite(n) ? n : 0; };
-      const named = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup, [class*="popup"], [class*="drawer"], [class*="sheet"]'))
-        .some(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay') && !el.classList.contains('van-toast') && el.getBoundingClientRect().height >= 100);
-      if (named) return true;
-      return Array.from(document.querySelectorAll('div, section')).some(el => {
-        if (!isVis(el) || el.classList.contains('van-dialog') || el.classList.contains('van-overlay') || el.classList.contains('van-toast')) return false;
-        const s = getComputedStyle(el);
-        const r = el.getBoundingClientRect();
-        return s.position === 'fixed' && zOf(el) >= 50 && r.height >= 140 && r.width >= 240;
+    // 严格逐级打开（每一步之间必检 hasVisiblePickerPopup，绝不连点误关浮层）：
+    // Step 2: 移动端真实 Touch Tap（部分 H5 组件仅监听 touchstart/touchend）
+    let popupOpened = await hasVisiblePickerPopup(cdp);
+    if (!popupOpened) {
+      const touchRun = await runActionAndWaitForApis({
+        cdp,
+        signal,
+        trigger: () => dispatchTouchTap(cdp, clickX, clickY, signal),
+        maxWaitMs: 6_000,
+        settleMs: 380,
+        noApiGraceMs: 520,
       });
-    })()`);
-    if (!hasOpenedPopup) {
-      if (onLog) onLog('info', `[Picker] 「${nextPicker.label}」点 input 未见浮层，尝试兜底点右侧图标/外层容器`);
-      const fallbackPos = await cdp.eval<{ x: number; y: number } | null>(`(() => {
+      popupOpened = await hasVisiblePickerPopup(cdp);
+      if (onLog) onLog('info', `[Picker] 「${nextPicker.label}」TouchTap(${clickX},${clickY})，接口 ${touchRun.seenCount} 个(${touchRun.elapsedMs}ms)，浮层=${popupOpened}`);
+    }
+
+    // Step 3: 单击右侧箭头图标（仅在存在右侧图标时点一次，不附加 cell.click 避免重复切换）
+    if (!popupOpened) {
+      const iconPos = await cdp.eval<{ x: number; y: number } | null>(`(() => {
         const targetLabel = ${JSON.stringify(nextPicker.label)};
         const getLabel = el => {
           let cur = el.parentElement;
@@ -1124,21 +1156,122 @@ async function fillEmptyPickersAndInputs(
         if (!inp) return null;
         const cell = inp.closest('.van-cell, .van-field');
         const icon = cell?.querySelector('.van-field__right-icon, .van-cell__right-icon, .van-icon');
-        const target = icon || cell || inp;
-        const r = target.getBoundingClientRect();
-        if (cell?.parentElement) cell.parentElement.click();
-        if (cell) cell.click();
+        if (!icon) return null;
+        const r = icon.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return null;
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()`);
-      if (fallbackPos) {
-        await runActionAndWaitForApis({
+      if (iconPos) {
+        const iconRun = await runActionAndWaitForApis({
           cdp,
           signal,
-          trigger: () => dispatchPointerAction(cdp, { type: 'click', x: fallbackPos.x, y: fallbackPos.y }),
-          maxWaitMs: 8_000,
+          trigger: () => dispatchPointerAction(cdp, { type: 'click', x: iconPos.x, y: iconPos.y }),
+          maxWaitMs: 6_000,
           settleMs: 380,
-          noApiGraceMs: 650,
+          noApiGraceMs: 520,
         });
+        popupOpened = await hasVisiblePickerPopup(cdp);
+        if (onLog) onLog('info', `[Picker] 「${nextPicker.label}」点击右侧图标(${iconPos.x},${iconPos.y})，接口 ${iconRun.seenCount} 个(${iconRun.elapsedMs}ms)，浮层=${popupOpened}`);
+      }
+    }
+
+    // Step 4: Vue 2 组件实例直连（tb-select-mobile.__vue__ 透视 + 直接调用打开方法或切换显隐标志）
+    if (!popupOpened) {
+      const vueOpenRun = await runActionAndWaitForApis({
+        cdp,
+        signal,
+        trigger: () =>
+          cdp.eval<{ acted: string; summary: string }>(`(() => {
+            const targetLabel = ${JSON.stringify(nextPicker.label)};
+            const getLabel = el => {
+              let cur = el.parentElement;
+              for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+                const t = (cur.innerText || '').replace(/\\s+/g, ' ').replace(/\\*/g, '').trim();
+                if (t && t !== '请选择' && t.length <= 60) return t;
+              }
+              return '下拉项';
+            };
+            const inp = Array.from(document.querySelectorAll('input[readonly].van-field__control, input[readonly][placeholder*="请选择"]'))
+              .find(item => !String(item.value || '').trim() && getLabel(item) === targetLabel);
+            if (!inp) return { acted: 'none', summary: 'input-not-found' };
+
+            const vms = [];
+            const seen = new Set();
+            const pushVm = (vm, tag) => {
+              if (!vm || seen.has(vm)) return;
+              seen.add(vm);
+              vms.push({ vm, tag });
+            };
+            let cur = inp;
+            for (let i = 0; cur && i < 6; i++, cur = cur.parentElement) {
+              if (cur.__vue__) pushVm(cur.__vue__, cur.tagName + '.' + String(cur.className || '').trim().split(/\\s+/)[0]);
+            }
+            const host = inp.closest('.tb-select-mobile, [class*="select-mobile"], .van-field');
+            if (host?.__vue__?.$children) {
+              for (const ch of host.__vue__.$children.slice(0, 6)) {
+                pushVm(ch, 'child:' + (ch.$options?.name || ch.$options?._componentTag || 'anon'));
+              }
+            }
+
+            const summaries = [];
+            for (const { vm, tag } of vms.slice(0, 6)) {
+              const name = vm.$options?.name || vm.$options?._componentTag || tag;
+              const dataObj = vm._data || {};
+              const propsObj = vm._props || {};
+              const disabled = Boolean(propsObj.disabled ?? dataObj.disabled ?? vm.disabled);
+              const readonly = Boolean(propsObj.readonly ?? dataObj.readonly ?? vm.readonly);
+              const arrKeys = ['columns', 'options', 'list', 'dataList', 'pickerList', 'selectList', 'data', 'items']
+                .filter(k => Array.isArray(vm[k]))
+                .map(k => k + ':' + vm[k].length);
+              const boolKeys = Object.keys(dataObj)
+                .filter(k => typeof dataObj[k] === 'boolean' && /show|open|visib|pop|pick|expand/i.test(k))
+                .map(k => k + '=' + dataObj[k]);
+              const fnKeys = Object.keys(vm.$options?.methods || {})
+                .filter(k => /click|open|show|toggle|focus|pop|pick|select/i.test(k))
+                .slice(0, 6);
+              summaries.push(name + '(dis=' + disabled + ',ro=' + readonly + (arrKeys.length ? ',arr=[' + arrKeys.join(',') + ']' : '') + (boolKeys.length ? ',bool=[' + boolKeys.join(',') + ']' : '') + (fnKeys.length ? ',fn=[' + fnKeys.join(',') + ']' : '') + ')');
+            }
+
+            // 优先在 tb-select-mobile / 最外层组件上调用显式打开方法，其次将 show/visible 布尔态置为 true
+            const ordered = [...vms].reverse();
+            const methodPriority = ['handleClick', 'onClick', 'onClickInput', 'openPicker', 'openPopup', 'showPopup', 'handleOpen', 'togglePopup', 'toggle', 'handleFocus'];
+            for (const { vm, tag } of ordered) {
+              const name = vm.$options?.name || vm.$options?._componentTag || tag;
+              const methods = vm.$options?.methods || {};
+              for (const m of methodPriority) {
+                if (typeof vm[m] === 'function' && (m in methods || typeof vm[m] === 'function')) {
+                  try {
+                    vm[m]({ stopPropagation() {}, preventDefault() {}, target: inp });
+                    return { acted: name + '.' + m + '()', summary: summaries.join(' | ') };
+                  } catch {
+                    // continue
+                  }
+                }
+              }
+            }
+            for (const { vm, tag } of ordered) {
+              const name = vm.$options?.name || vm.$options?._componentTag || tag;
+              const dataObj = vm._data || {};
+              const showKey = Object.keys(dataObj).find(
+                k => typeof dataObj[k] === 'boolean' && dataObj[k] === false && /^(show|showPicker|showPopup|visible|popupShow|popupVisible|isShow|pickerShow|dialogVisible|open)$/i.test(k),
+              );
+              if (showKey) {
+                vm[showKey] = true;
+                return { acted: name + '.' + showKey + '=true', summary: summaries.join(' | ') };
+              }
+            }
+            return { acted: 'none', summary: summaries.join(' | ') };
+          })()`),
+        maxWaitMs: 6_000,
+        settleMs: 380,
+        noApiGraceMs: 580,
+      });
+      popupOpened = await hasVisiblePickerPopup(cdp);
+      if (onLog) {
+        onLog(
+          'info',
+          `[Picker][Vue] 「${nextPicker.label}」acted=${vueOpenRun.result?.acted || 'none'}，接口 ${vueOpenRun.seenCount} 个(${vueOpenRun.elapsedMs}ms)，浮层=${popupOpened} | ${vueOpenRun.result?.summary || ''}`,
+        );
       }
     }
 
@@ -1360,12 +1493,16 @@ async function fillEmptyPickersAndInputs(
           for (let i = 0; cur && i < 5; i++, cur = cur.parentElement) {
             chain.push(cur.tagName + (cur.className ? '.' + String(cur.className).trim().replace(/\\s+/g, '.') : ''));
           }
+          const hit = document.elementFromPoint(${clickX}, ${clickY});
+          const atPoint = hit ? hit.tagName + (hit.className ? '.' + String(hit.className).trim().replace(/\\s+/g, '.') : '') : 'null';
+          const host = inp?.closest('.tb-select-mobile, .van-cell');
+          const hostHtml = host ? host.outerHTML.replace(/\\s+/g, ' ').slice(0, 320) : '';
           const fixed = Array.from(document.querySelectorAll('div, section')).filter(el => {
             const r = el.getBoundingClientRect();
             const s = getComputedStyle(el);
             return s.position === 'fixed' && s.display !== 'none' && s.visibility !== 'hidden' && r.width > 30 && r.height > 30;
           }).slice(0, 6).map(el => String(el.className || '').trim().slice(0, 40) + '(z=' + getComputedStyle(el).zIndex + ',' + Math.round(el.getBoundingClientRect().height) + 'px)');
-          return ' chain=[' + chain.join(' <- ') + '] fixed=[' + fixed.join(', ') + ']';
+          return ' atPoint=' + atPoint + ' chain=[' + chain.join(' <- ') + '] fixed=[' + fixed.join(', ') + '] html=' + hostHtml;
         })()`);
       }
       const warnMsg = `[Picker] 未选出「${nextPicker.label}」（${lastPickerNote}）${extraDiag}`;
