@@ -1872,7 +1872,7 @@ export async function runMotherFormStateMachine(options: {
           continue;
         }
 
-        // 0.5) 签章完成后的已签 PDF 预览弹窗（.tb-upload-mobile__preview-pdf）直接点「返回」或关闭图标回到 Tab 8 提交页
+        // 0.5) 签章完成后的已签 PDF 预览弹窗或样证详情弹窗（.tb-upload-mobile__preview-pdf / .van-popup）直接点「返回/关闭」回到 Tab 8 提交页
         if (motherSignDone) {
           const closedSignedPreview = await cdp.eval<string | null>(`(() => {
             const isVis = el => {
@@ -1881,12 +1881,12 @@ export async function runMotherFormStateMachine(options: {
               const s = getComputedStyle(el);
               return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
             };
-            const popup = Array.from(document.querySelectorAll('.tb-upload-mobile__preview-pdf, .van-popup--center')).find(
-              el => isVis(el) && (el.classList.contains('tb-upload-mobile__preview-pdf') || Boolean(el.querySelector('.tb-preview-mobile, #pdf-container'))),
+            const popup = Array.from(document.querySelectorAll('.tb-upload-mobile__preview-pdf, .van-popup--center, .van-popup')).find(
+              el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-toast'),
             );
             if (!popup) return null;
             const retBtn = Array.from(popup.querySelectorAll('button, .van-button')).find(
-              b => isVis(b) && !b.disabled && /^(返回|关闭|确定|完成)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()),
+              b => isVis(b) && !b.disabled && /^(返回|关闭|关闭样证|我已核对|确认无误|确定|完成)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()),
             );
             if (retBtn) {
               const label = (retBtn.innerText || '').replace(/\\s+/g, '').trim();
@@ -1902,8 +1902,8 @@ export async function runMotherFormStateMachine(options: {
           })()`);
           if (closedSignedPreview) {
             pageRetries.set('form-tab8', 1);
-            onLog('info', `[附件与签章提交] 签章已完成，关闭已签登记表预览（${closedSignedPreview}）`);
-            await emitProgress(cdp, 'form-tab8', '附件与签章提交', `签章完成，关闭预览（${closedSignedPreview}）`, onProgress);
+            onLog('info', `[附件与签章提交] 关闭预览/样证弹窗（${closedSignedPreview}）`);
+            await emitProgress(cdp, 'form-tab8', '附件与签章提交', `已关闭预览/样证弹窗（${closedSignedPreview}）`, onProgress);
             await sleepWithAbort(800, signal);
             continue;
           }
@@ -2301,6 +2301,19 @@ export async function runMotherFormStateMachine(options: {
               `[附件与签章提交] 点击同意授权(${agreeInfo.x},${agreeInfo.y}) target=${agreeInfo.targetDesc} submitDisabled=${stillDisabled} html=${agreeInfo.rowHtml}`,
             );
             await emitProgress(cdp, 'form-tab8', '附件与签章提交', '已勾选「我已知悉，同意授权后台自动完成材料签署」', onProgress);
+          }
+        }
+
+        // 2.5) 提交前必须先点击一次「出生医学证明样证 · 查看详情」完成样证核对，否则提交会弹「请仔细核对样证」拦截
+        if (motherSignDone && !tab8ViewedDetail) {
+          const detailClicked = await clickButtonByText(cdp, ['查看详情', '查看样证', '核对样证']);
+          if (detailClicked) {
+            tab8ViewedDetail = true;
+            pageRetries.set('form-tab8', 1);
+            onLog('info', `[附件与签章提交] 提交前先点击「${detailClicked}」核对出生医学证明样证`);
+            await emitProgress(cdp, 'form-tab8', '附件与签章提交', `先点击「${detailClicked}」核对样证`, onProgress);
+            await sleepWithAbort(1200, signal);
+            continue;
           }
         }
 
