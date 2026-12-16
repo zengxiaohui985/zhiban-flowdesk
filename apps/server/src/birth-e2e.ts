@@ -808,8 +808,10 @@ export function createBirthE2eRunner(options: {
             if (info.pageId === 'form-tab8' || info.pageId === 'sign-pad') {
               updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'pass', detail: '8 事项表单已完成填报' });
               updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'running', detail: `${info.pageTitle}：${info.action}` });
+              updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'pending', detail: undefined });
             } else {
               updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'running', detail: `${info.pageTitle}：${info.action}` });
+              updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'pending', detail: undefined });
             }
           },
           onLog: (level, msg) => pushLog(run, level, msg, 'mother_submit'),

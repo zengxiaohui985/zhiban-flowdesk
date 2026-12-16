@@ -363,15 +363,17 @@ export async function detectPageState(cdp: CdpSession): Promise<DetectedPageStat
         pageId = 'sign-pad';
         pageTitle = '母亲电子签章';
       } else {
-        // 1. 仅从顶部步骤条（y < 145）提取真正激活的 Tab，避免把整条 8 步导航文案混入判定
+        // 1. 仅从顶部步骤条可视区域（y < 145 且在屏幕宽度内）提取真正激活的 Tab
         const tabKeywords = /基本信息|落户|社保卡|医保参保|生育保险|育儿补贴|互助基金|少儿住院|物流|邮寄|附件|签章/;
         const topActiveByClass = Array.from(
-          document.querySelectorAll('.van-tab--active, .active, .is-active, .current, [aria-selected="true"], .step-active, .tab-active, [class*="active"], [class*="Active"]'),
+          document.querySelectorAll('.van-tab--active, .active, .is-active, .current, [aria-selected="true"], .step-active, .tab-active'),
         )
           .filter(el => {
             if (!isVis(el)) return false;
+            const cls = typeof el.className === 'string' ? el.className : '';
+            if (/inactive|unactive|disabled/i.test(cls)) return false;
             const r = el.getBoundingClientRect();
-            return r.top < 145 && r.height > 16 && r.height < 110 && r.width < 200;
+            return r.top < 145 && r.left >= -4 && r.right <= window.innerWidth + 4 && r.height > 16 && r.height < 110 && r.width < 200;
           })
           .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim())
           .filter(t => t && t.length <= 24 && tabKeywords.test(t));
@@ -390,7 +392,7 @@ export async function detectPageState(cdp: CdpSession): Promise<DetectedPageStat
           .filter(el => {
             if (!isVis(el)) return false;
             const r = el.getBoundingClientRect();
-            if (r.top >= 145 || r.width < 48 || r.width > 165 || r.height < 22 || r.height > 90) return false;
+            if (r.top >= 145 || r.left < -4 || r.right > window.innerWidth + 4 || r.width < 48 || r.width > 165 || r.height < 22 || r.height > 90) return false;
             const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
             if (!t || t.length > 24 || !tabKeywords.test(t)) return false;
             return isColoredBg(getComputedStyle(el).backgroundColor);
@@ -448,8 +450,6 @@ export async function detectPageState(cdp: CdpSession): Promise<DetectedPageStat
           pageId = 'form-tab6'; pageTitle = '少儿住院互助基金';
         } else if (/收件人|收件地址|寄递|物流/.test(bodyFieldsText)) {
           pageId = 'form-tab7'; pageTitle = '物流信息';
-        } else if (/出生医学证明样证|去签章|附件材料/.test(bodyFieldsText)) {
-          pageId = 'form-tab8'; pageTitle = '附件与签章提交';
         } else {
           pageId = 'form-tab1'; pageTitle = '基本信息';
         }
@@ -620,9 +620,21 @@ async function fillEmptyPickersAndInputs(
   defaults: Record<string, string>,
 ): Promise<number> {
   let filled = 0;
+  const triedPickerKeys = new Set<string>();
+
+  // 每次进入新扫描先滚回顶部，确保首屏必填项（如产妇职业、产妇文化程度）优先处理
+  await cdp.eval(`(() => {
+    const scrollables = Array.from(document.querySelectorAll('div, main, section')).filter(el => {
+      const s = getComputedStyle(el);
+      return (s.overflowY === 'auto' || s.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 40 && el.clientHeight > 240;
+    });
+    const target = scrollables.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement || document.documentElement;
+    if (target) target.scrollTop = 0;
+  })()`);
+  await sleepWithAbort(200, signal);
 
   // 支持在长表单内分段滚动扫描，确保首屏之下的必填项也能被识别并填报
-  for (let scrollPass = 0; scrollPass < 3; scrollPass++) {
+  for (let scrollPass = 0; scrollPass < 4; scrollPass++) {
     // 1. 按语义填充空白文本输入框（不覆盖已预填值）
     for (const [labelKw, val] of Object.entries(defaults)) {
       if (val) {
@@ -672,45 +684,106 @@ async function fillEmptyPickersAndInputs(
     })()`);
     filled += extraFilled || 0;
 
-    // 3. 依次点击「请选择」类型的 Vant / 自定义下拉选择器并确认选中
+    // 3. 依次点击「请选择」类型的下拉选择器，仅在真实选中变更后才计数
     for (let round = 0; round < 6; round++) {
-      const opened = await cdp.eval<boolean>(`(() => {
+      const openInfo = await cdp.eval<{ opened: boolean; key: string; beforeCount: number }>(`(() => {
+        const tried = new Set(${JSON.stringify([...triedPickerKeys])});
         const isVis = el => {
           if (!el) return false;
           const r = el.getBoundingClientRect();
-          return r.width > 4 && r.height > 4 && r.top >= 110 && r.bottom <= window.innerHeight - 40;
+          const s = getComputedStyle(el);
+          return r.width > 4 && r.height > 4 && r.top >= 110 && r.bottom <= window.innerHeight - 40 && s.display !== 'none' && s.visibility !== 'hidden';
         };
-        const candidates = Array.from(document.querySelectorAll('input[readonly], .van-field__control, .van-cell--clickable, span, div')).filter(el => {
+        const getCtx = el => {
+          let cur = el.parentElement;
+          for (let d = 0; cur && d < 5; d++, cur = cur.parentElement) {
+            const t = (cur.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (t && t.length > 3 && t.length <= 80) return t;
+          }
+          return (el.innerText || el.getAttribute?.('placeholder') || '').trim();
+        };
+        const raw = Array.from(document.querySelectorAll('input[readonly], .van-field__control, .van-cell--clickable, span, div')).filter(el => {
           if (!isVis(el)) return false;
-          if (el.tagName !== 'INPUT' && el.children.length > 2) return false;
+          if (el.tagName !== 'INPUT' && el.children.length > 1) return false;
           const val = (el.value || el.innerText || '').trim();
           const ph = el.getAttribute?.('placeholder') || '';
           return (!val && /请选择/.test(ph)) || /^请选择$/.test(val);
         });
-        const emptyPicker = candidates[0];
-        if (!emptyPicker) return false;
-        const clickTarget = emptyPicker.closest('.van-cell, .van-field, [role="button"]') || emptyPicker;
+        const beforeCount = raw.length;
+        const targetEl = raw.find(el => !tried.has(getCtx(el)));
+        if (!targetEl) return { opened: false, key: '', beforeCount };
+        const key = getCtx(targetEl);
+        const clickTarget = targetEl.closest('.van-cell, .van-field, [role="button"]') || targetEl;
         clickTarget.scrollIntoView({ block: 'center', behavior: 'instant' });
-        clickTarget.click();
-        return true;
+        targetEl.click();
+        if (clickTarget !== targetEl) clickTarget.click();
+        return { opened: true, key, beforeCount };
       })()`);
-      if (!opened) break;
-      await sleepWithAbort(450, signal);
+      if (!openInfo?.opened) break;
+      triedPickerKeys.add(openInfo.key);
+      await sleepWithAbort(480, signal);
 
-      await cdp.eval(`(() => {
-        const isVis = el => el && el.getBoundingClientRect().height > 4;
-        const popup = Array.from(document.querySelectorAll('.van-popup--bottom, .van-cascader, .van-picker, .van-action-sheet')).find(isVis);
-        if (!popup) return;
-        const confirm = Array.from(popup.querySelectorAll('button, .van-picker__confirm')).find(b => isVis(b) && /完成|确定|确认/.test((b.innerText || '').trim()));
+      const picked = await cdp.eval<boolean>(`(() => {
+        const isVis = el => {
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+        };
+        const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-cascader, .van-picker, .van-action-sheet, [class*="picker"], [class*="popup"], [class*="drawer"]'))
+          .filter(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay'));
+        const popup = popups.find(el => {
+          const r = el.getBoundingClientRect();
+          return r.height >= 120 && r.bottom >= window.innerHeight - 60;
+        }) || popups[0];
+        if (!popup) return false;
+
+        // 先尝试点击非滚轮列表的第一项可选项
+        const hasWheel = Boolean(popup.querySelector('.van-picker-column, .van-picker__columns'));
+        if (!hasWheel) {
+          const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-action-sheet__item, .van-cell, li, [role="option"]'))
+            .find(el => isVis(el) && !/^(请选择|取消|关闭|清空)$/.test((el.innerText || '').trim()));
+          if (opt) opt.click();
+        }
+        // 查找「完成 / 确定 / 确认」按钮（兼容 button / span / div / a）
+        const confirm = Array.from(popup.querySelectorAll('button, .van-picker__confirm, span, div, a'))
+          .find(el => isVis(el) && el.children.length === 0 && /^(完成|确定|确认)$/.test((el.innerText || '').trim()));
         if (confirm) {
           confirm.click();
-          return;
+          return true;
         }
-        const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-action-sheet__item, .van-picker-column__item, .van-cell, li')).find(isVis);
-        if (opt) opt.click();
+        if (hasWheel) {
+          const wheelItem = Array.from(popup.querySelectorAll('.van-picker-column__item')).find(isVis);
+          if (wheelItem) {
+            wheelItem.click();
+            return true;
+          }
+        }
+        return !hasWheel;
       })()`);
-      filled += 1;
-      await sleepWithAbort(350, signal);
+      await sleepWithAbort(360, signal);
+
+      if (picked) {
+        // 二次核验：确认页面上剩余「请选择」数量真实减少，避免虚假计数
+        const afterCount = await cdp.eval<number>(`(() => {
+          const isVis = el => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            const s = getComputedStyle(el);
+            return r.width > 4 && r.height > 4 && r.top >= 110 && r.bottom <= window.innerHeight - 40 && s.display !== 'none' && s.visibility !== 'hidden';
+          };
+          return Array.from(document.querySelectorAll('input[readonly], .van-field__control, .van-cell--clickable, span, div')).filter(el => {
+            if (!isVis(el)) return false;
+            if (el.tagName !== 'INPUT' && el.children.length > 1) return false;
+            const val = (el.value || el.innerText || '').trim();
+            const ph = el.getAttribute?.('placeholder') || '';
+            return (!val && /请选择/.test(ph)) || /^请选择$/.test(val);
+          }).length;
+        })()`);
+        if (typeof afterCount === 'number' && afterCount < openInfo.beforeCount) {
+          filled += 1;
+        }
+      }
     }
 
     // 4. 向下滚动表单容器检查下一屏，如已到底则结束
@@ -868,17 +941,24 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.hasDialog) {
+      const dlg = formatDialogText(state.dialogText);
+      const isValidationDialog = /请将|填写完整|必填|不能为空|请选择/.test(dlg);
       if (isErrorDialogText(state.dialogText)) {
-        const dlg = formatDialogText(state.dialogText);
         const msg = `[${state.pageTitle}] 页面弹出异常提示：「${dlg}」`;
         onLog('warn', msg);
         await emitProgress(cdp, state.pageId, state.pageTitle, `错误弹窗熔断：${dlg}`, onProgress);
         throw new Error(msg);
       }
+      if (isValidationDialog && retries >= 2) {
+        const msg = `[${state.pageTitle}] 表单校验拦截：「${dlg}」`;
+        onLog('warn', msg);
+        await emitProgress(cdp, state.pageId, state.pageTitle, `校验拦截熔断：${dlg}`, onProgress);
+        throw new Error(msg);
+      }
       const dismissed = await dismissInfoDialogs(cdp);
       if (dismissed) {
-        onLog('info', `[${state.pageTitle}] 自动关闭提示弹窗：${dismissed}`);
-        await emitProgress(cdp, state.pageId, state.pageTitle, `自动关闭弹窗（${dismissed}）`, onProgress);
+        onLog('info', `[${state.pageTitle}] 关闭提示弹窗（${dismissed}）：${dlg}`);
+        await emitProgress(cdp, state.pageId, state.pageTitle, `关闭弹窗（${dismissed}）`, onProgress);
         await sleepWithAbort(600, signal);
         continue;
       }
@@ -994,7 +1074,7 @@ export async function runMotherFormStateMachine(options: {
       }
 
       const filledCount = await fillEmptyPickersAndInputs(cdp, signal, defaults);
-      if (filledCount > 0) {
+      if (filledCount > 0 && retries < 3) {
         pageRetries.set(state.pageId, 1);
       }
       if (state.pageId === 'form-tab4') {
@@ -1005,12 +1085,14 @@ export async function runMotherFormStateMachine(options: {
         await checkVisibleAgreements(cdp);
       }
       const nextClicked = await clickButtonByText(cdp, ['下一步']);
-      onLog('info', `[${state.pageTitle}] 已补全 ${filledCount} 项空白字段${nextClicked ? '，点击下一步' : ''}`);
+      onLog('info', `[${state.pageTitle}] 已实填 ${filledCount} 项空白字段${nextClicked ? '，点击下一步' : ''}`);
       await emitProgress(
         cdp,
         state.pageId,
         state.pageTitle,
-        nextClicked ? `已填报 ${filledCount} 项并点击「下一步」` : `已处理 ${filledCount} 项表单字段`,
+        nextClicked
+          ? (filledCount > 0 ? `已填报 ${filledCount} 项并点击「下一步」` : '点击「下一步」校验并推进')
+          : `已检查本页（填报 ${filledCount} 项）`,
         onProgress,
       );
       await sleepWithAbort(1200, signal);
