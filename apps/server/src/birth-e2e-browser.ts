@@ -2484,10 +2484,14 @@ export async function runFatherSignStateMachine(options: {
       await emitProgress(cdp, state.pageId, state.pageTitle, `错误弹窗熔断：${dlg}`, onProgress);
       throw new Error(msg);
     }
-    if (state.pageId === 'sign-success') {
+    if (
+      state.pageId === 'sign-success' ||
+      state.pageId === 'success' ||
+      /签章成功|签署成功|办件提交成功/.test(state.dialogText)
+    ) {
       await dismissInfoDialogs(cdp);
-      onLog('info', '[父亲签章] 签章成功弹窗已确认');
-      await emitProgress(cdp, 'sign-success', '签章成功', '父亲签章闭环完成', onProgress);
+      onLog('info', '[父亲签章] 签章成功弹窗已确认（数据正式提交）');
+      await emitProgress(cdp, 'sign-success', '签章成功', '父亲签章闭环完成，数据正式提交', onProgress);
       return;
     }
     const retries = (pageRetries.get(state.pageId) || 0) + 1;
