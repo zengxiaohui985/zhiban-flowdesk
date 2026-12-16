@@ -1116,6 +1116,9 @@ h1, h2, h3, p { margin: 0; }
   padding: 20px 22px 22px;
   display: flex;
   flex-direction: column;
+  max-height: clamp(460px, calc(100vh - 290px), 680px);
+  overflow-y: auto;
+  scroll-behavior: smooth;
 }
 .e2e-vnode {
   position: relative;

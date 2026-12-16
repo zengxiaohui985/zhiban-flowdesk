@@ -448,6 +448,32 @@ export function BirthE2ePage({
     return idx >= 0 ? idx + 1 : 1;
   }, [inspectedRun, focusedStage]);
 
+  const vflowRef = useRef<HTMLDivElement | null>(null);
+  const lastAutoScrollKeyRef = useRef<string>('');
+
+  const activeFocusStep = useMemo(() => {
+    if (!focusedStage) return null;
+    return (
+      focusedStage.steps.find(s => s.status === 'running') ||
+      focusedStage.steps.find(s => s.status === 'fail') ||
+      null
+    );
+  }, [focusedStage]);
+
+  useEffect(() => {
+    if (!inspectedRun || !focusedStage || !activeFocusStep) return;
+    const key = `${inspectedRun.id}:${focusedStage.key}:${activeFocusStep.id}:${activeFocusStep.status}`;
+    if (lastAutoScrollKeyRef.current === key) return;
+    lastAutoScrollKeyRef.current = key;
+    const container = vflowRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`[data-step-id="${activeFocusStep.id}"]`);
+    if (!target) return;
+    const targetTop = target.offsetTop;
+    const desiredScrollTop = Math.max(0, targetTop - container.clientHeight * 0.42 + target.offsetHeight * 0.5);
+    container.scrollTo({ top: desiredScrollTop, behavior: 'smooth' });
+  }, [inspectedRun?.id, focusedStage?.key, activeFocusStep?.id, activeFocusStep?.status]);
+
   const showPhonePreview = Boolean(inspectedRun && (inspectedRun.mode !== 'fast' || Boolean(inspectedRun.frameSeq)));
 
   return (
@@ -807,12 +833,12 @@ export function BirthE2ePage({
                     <span className="mono muted">{formatDuration(focusedStage.durationMs)}</span>
                   </div>
 
-                  <div className="e2e-vflow">
+                  <div ref={vflowRef} className="e2e-vflow">
                     {focusedStage.steps.map((sub, idx) => {
                       const isLiveStep = sub.status === 'running' && inspectedRun.currentPageTitle;
                       const isFailedStep = sub.status === 'fail';
                       return (
-                        <div key={sub.id} className={`e2e-vnode is-${sub.status}`}>
+                        <div key={sub.id} data-step-id={sub.id} className={`e2e-vnode is-${sub.status}`}>
                           <div className="e2e-vnode-rail">
                             <div className={`e2e-vnode-marker is-${sub.status}`}>
                               {sub.status === 'pass' ? (
