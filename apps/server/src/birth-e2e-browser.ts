@@ -1015,9 +1015,9 @@ async function fillEmptyPickersAndInputs(
     await dispatchPointerAction(cdp, { type: 'click', x: clickX, y: clickY });
     await sleepWithAbort(580, signal);
 
-    // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 6 层级联）
-    for (let level = 0; level < 6; level++) {
-      const action = await cdp.eval<{ kind: 'none' | 'confirm' | 'cascader' | 'option'; x: number; y: number } | null>(`(() => {
+    // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 10 步，含异步加载等待）
+    for (let level = 0; level < 10; level++) {
+      const action = await cdp.eval<{ kind: 'none' | 'wait' | 'confirm' | 'cascader' | 'option'; x: number; y: number } | null>(`(() => {
         const level = ${level};
         const isVis = el => {
           if (!el) return false;
@@ -1053,26 +1053,28 @@ async function fillEmptyPickersAndInputs(
           return { kind: 'option', ...center(searchItems[0]) };
         }
 
-        // 3) 级联选择器（van-cascader / tb-addr-cascade-mobile__popup）：只从当前横向可视面板内选，优先选「上海市」
+        // 3) 级联选择器（van-cascader / tb-addr-cascade-mobile__popup）：定位当前横向可视面板，滚到居中后点选（优先选「上海市」），异步加载中返回 wait
         const cascaderRoot = popup.classList.contains('van-cascader') ? popup : popup.querySelector('.van-cascader');
         if (cascaderRoot) {
-          const pr = popup.getBoundingClientRect();
-          const activePaneOpts = Array.from(cascaderRoot.querySelectorAll('.van-cascader__option')).filter(el => {
+          const panes = Array.from(cascaderRoot.querySelectorAll('.van-tab__pane, .van-cascader__options')).filter(el => {
+            if (!isVis(el)) return false;
+            const r = el.getBoundingClientRect();
+            return r.left >= -10 && r.right <= window.innerWidth + 10;
+          });
+          const activePane = panes[panes.length - 1] || cascaderRoot;
+          const activePaneOpts = Array.from(activePane.querySelectorAll('.van-cascader__option')).filter(el => {
             if (!isVis(el)) return false;
             const r = el.getBoundingClientRect();
             const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
-            return (
-              t &&
-              r.left >= -2 &&
-              r.right <= window.innerWidth + 2 &&
-              r.top >= pr.top + 36 &&
-              r.bottom <= window.innerHeight + 2
-            );
+            return Boolean(t) && r.left >= -10 && r.right <= window.innerWidth + 10;
           });
           if (activePaneOpts.length > 0) {
             const preferred = activePaneOpts.find(el => (el.innerText || '').trim() === '上海市') || activePaneOpts[0];
+            preferred.scrollIntoView({ block: 'center', behavior: 'instant' });
             return { kind: 'cascader', ...center(preferred) };
           }
+          // 级联弹窗仍在打开但下一级选项正在由 /born/region/query 异步加载，继续等待而不提前退出
+          return { kind: 'wait', x: 0, y: 0 };
         }
 
         // 4) 其他列表选择器：若非级联且已点选过一轮且存在「完成/确认」，则直接确认关闭
@@ -1098,8 +1100,12 @@ async function fillEmptyPickersAndInputs(
       })()`);
 
       if (!action || action.kind === 'none') break;
+      if (action.kind === 'wait') {
+        await sleepWithAbort(650, signal);
+        continue;
+      }
       await dispatchPointerAction(cdp, { type: 'click', x: action.x, y: action.y });
-      await sleepWithAbort(action.kind === 'cascader' ? 750 : 420, signal);
+      await sleepWithAbort(action.kind === 'cascader' ? 950 : 420, signal);
       if (action.kind === 'confirm') break;
     }
 
