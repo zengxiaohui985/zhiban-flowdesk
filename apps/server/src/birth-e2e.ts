@@ -488,8 +488,14 @@ export function createBirthE2eRunner(options: {
     });
 
   const pushLog = (run: BirthE2eRun, level: BirthE2eLogEntry['level'], message: string, stage?: string) => {
-    run.logs.push({ ts: Date.now(), level, stage, message });
-    if (run.logs.length > 400) run.logs.splice(0, run.logs.length - 400);
+    const now = Date.now();
+    run.logs.push({ ts: now, level, stage, message });
+    if (run.logs.length > 800) run.logs.splice(0, run.logs.length - 800);
+    const t = new Date(now).toTimeString().slice(0, 8) + '.' + String(now % 1000).padStart(3, '0');
+    const tag = `[birth-e2e ${t}]${stage ? `[${stage}]` : ''}[${level}]`;
+    if (level === 'error') console.error(`${tag} ${message}`);
+    else if (level === 'warn') console.warn(`${tag} ${message}`);
+    else console.log(`${tag} ${message}`);
     options.store.saveBirthE2eRun(run);
   };
 
@@ -890,19 +896,91 @@ export function createBirthE2eRunner(options: {
         await loginInChrome(cdp, origin, pair.motherUserId, signal);
 
         let saveHit = false;
+        const apiReqs = new Map<string, { method: string; url: string; shortPath: string; startAt: number; status?: number; mimeType?: string }>();
+        const isApiTraffic = (url: string, type: string) => {
+          if (!url || /\.(js|css|png|jpg|jpeg|gif|webp|svg|woff2?|ttf|ico)(\?|$)/i.test(url)) return false;
+          return type === 'XHR' || type === 'Fetch' || url.includes('/api/') || url.includes('/ybsl/') || url.includes('/born/');
+        };
+        const toShortPath = (rawUrl: string) => {
+          try {
+            const u = new URL(rawUrl);
+            return `${u.pathname}${u.search ? u.search.slice(0, 60) : ''}`;
+          } catch {
+            return rawUrl.slice(0, 120);
+          }
+        };
+        cdp.on('Network.requestWillBeSent', params => {
+          const req = params.request as { url?: string; method?: string } | undefined;
+          const reqId = String(params.requestId || '');
+          const type = String(params.type || '');
+          if (reqId && req?.url && isApiTraffic(req.url, type)) {
+            apiReqs.set(reqId, {
+              method: String(req.method || 'GET').toUpperCase(),
+              url: req.url,
+              shortPath: toShortPath(req.url),
+              startAt: Date.now(),
+            });
+          }
+        });
         cdp.on('Network.responseReceived', params => {
+          const reqId = String(params.requestId || '');
           const resp = params.response as { url?: string; status?: number; mimeType?: string } | undefined;
           const type = String(params.type || '');
-          if (resp?.url && (type === 'XHR' || type === 'Fetch' || resp.url.includes('/api/') || resp.url.includes('onething'))) {
-            if (!/\.(js|css|png|jpg|jpeg|svg|woff2?|ico)(\?|$)/i.test(resp.url)) {
-              recentApis.push({ url: resp.url.slice(0, 180), status: Number(resp.status || 0), at: Date.now() });
-              if (recentApis.length > 15) recentApis.shift();
+          if (resp?.url && isApiTraffic(resp.url, type)) {
+            recentApis.push({ url: resp.url.slice(0, 180), status: Number(resp.status || 0), at: Date.now() });
+            if (recentApis.length > 20) recentApis.shift();
+            const tracked = apiReqs.get(reqId);
+            if (tracked) {
+              tracked.status = Number(resp.status || 0);
+              tracked.mimeType = String(resp.mimeType || '');
+            } else if (reqId) {
+              apiReqs.set(reqId, {
+                method: 'REQ',
+                url: resp.url,
+                shortPath: toShortPath(resp.url),
+                startAt: Date.now(),
+                status: Number(resp.status || 0),
+                mimeType: String(resp.mimeType || ''),
+              });
             }
           }
           if (resp?.url?.includes('saveBornData') && resp.status === 200) {
             saveHit = true;
             pushLog(run, 'info', '捕获到 saveBornData HTTP 200 响应', 'mother_submit');
           }
+        });
+        cdp.on('Network.loadingFinished', params => {
+          const reqId = String(params.requestId || '');
+          const tracked = apiReqs.get(reqId);
+          if (!tracked) return;
+          apiReqs.delete(reqId);
+          const elapsedMs = Date.now() - tracked.startAt;
+          const isTextLike = !tracked.mimeType || /(json|text|javascript|xml|html)/i.test(tracked.mimeType);
+          if (!isTextLike) {
+            pushLog(run, 'info', `[API] ${tracked.method} ${tracked.shortPath} -> ${tracked.status ?? '?'} (${elapsedMs}ms, ${tracked.mimeType})`, 'mother_submit');
+            return;
+          }
+          void cdp
+            .send<{ body?: string; base64Encoded?: boolean }>('Network.getResponseBody', { requestId: reqId })
+            .then(res => {
+              const raw = res?.body
+                ? (res.base64Encoded ? Buffer.from(res.body, 'base64').toString('utf8') : res.body)
+                : '';
+              const compact = raw.replace(/\s+/g, ' ').trim().slice(0, 360);
+              const lvl = tracked.status && tracked.status >= 400 ? 'warn' : 'info';
+              pushLog(run, lvl, `[API] ${tracked.method} ${tracked.shortPath} -> ${tracked.status ?? '?'} (${elapsedMs}ms) ${compact ? `body=${compact}` : ''}`.trim(), 'mother_submit');
+            })
+            .catch(() => {
+              pushLog(run, 'info', `[API] ${tracked.method} ${tracked.shortPath} -> ${tracked.status ?? '?'} (${elapsedMs}ms)`, 'mother_submit');
+            });
+        });
+        cdp.on('Network.loadingFailed', params => {
+          const reqId = String(params.requestId || '');
+          const tracked = apiReqs.get(reqId);
+          if (!tracked) return;
+          apiReqs.delete(reqId);
+          const elapsedMs = Date.now() - tracked.startAt;
+          pushLog(run, 'warn', `[API FAIL] ${tracked.method} ${tracked.shortPath} (${elapsedMs}ms) ${String(params.errorText || 'failed')}`, 'mother_submit');
         });
 
         const stepStartedAt = new Map<string, number>([['mother_prep', Date.now()]]);

@@ -1078,7 +1078,7 @@ async function fillEmptyPickersAndInputs(
 
     const clickX = coords?.x ?? nextPicker.x;
     const clickY = coords?.y ?? nextPicker.y;
-    await runActionAndWaitForApis({
+    const openRun = await runActionAndWaitForApis({
       cdp,
       signal,
       trigger: () => dispatchPointerAction(cdp, { type: 'click', x: clickX, y: clickY }),
@@ -1086,6 +1086,7 @@ async function fillEmptyPickersAndInputs(
       settleMs: 380,
       noApiGraceMs: 580,
     });
+    if (onLog) onLog('info', `[Picker] 点击「${nextPicker.label}」(${clickX},${clickY})，接口 ${openRun.seenCount} 个(${openRun.elapsedMs}ms)`);
 
     // 若点 <input> 未弹出浮层，兜底点击外层 .van-cell / .van-field（部分组件监听绑在外层）
     const hasOpenedPopup = await cdp.eval<boolean>(`(() => {
@@ -1099,6 +1100,7 @@ async function fillEmptyPickersAndInputs(
         .some(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay') && !el.classList.contains('van-toast'));
     })()`);
     if (!hasOpenedPopup) {
+      if (onLog) onLog('info', `[Picker] 「${nextPicker.label}」点 input 未见浮层，尝试兜底点外层 .van-cell`);
       await runActionAndWaitForApis({
         cdp,
         signal,
@@ -1314,9 +1316,10 @@ async function fillEmptyPickersAndInputs(
 
     if (selectedValue) {
       filled += 1;
+      if (onLog) onLog('info', `[Picker] 已选择「${nextPicker.label}」= ${selectedValue}（${lastPickerNote}）`);
       if (onAction) await onAction(`已选择「${nextPicker.label}」= ${selectedValue}`);
     } else {
-      const warnMsg = `未选出「${nextPicker.label}」（${lastPickerNote}）`;
+      const warnMsg = `[Picker] 未选出「${nextPicker.label}」（${lastPickerNote}）`;
       if (onLog) onLog('warn', warnMsg);
       if (onAction) await onAction(warnMsg);
     }
