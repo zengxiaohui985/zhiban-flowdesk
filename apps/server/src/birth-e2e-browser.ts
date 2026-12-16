@@ -1144,6 +1144,11 @@ export async function runMotherFormStateMachine(options: {
   const { cdp, env, explainUrl, pair, overrides, signal, isSaveHit, onProgress, onLog } = options;
   const fatherName = cleanPersonName(pair.fatherName);
   const sampleUploadPath = join(import.meta.dirname, 'birth-e2e-assets', 'sample-upload.jpg');
+  const givenNameFirst = ['子', '沐', '思', '明', '安', '语', '嘉', '星', '知', '清', '景', '舒', '奕', '乐', '云', '林', '若', '辰', '锦', '承'];
+  const givenNameSecond = ['涵', '宸', '瑶', '轩', '然', '桐', '佑', '辰', '行', '禾', '澄', '月', '安', '舒', '溪', '阳', '宁', '远', '谦', '畅'];
+  const runBabyGivenName =
+    givenNameFirst[Math.floor(Math.random() * givenNameFirst.length)] +
+    givenNameSecond[Math.floor(Math.random() * givenNameSecond.length)];
 
   await navigateAndWait(cdp, explainUrl, signal, 1800);
   await emitProgress(cdp, 'explain', '事项说明', '已进入出生一件事解读页', onProgress);
@@ -1286,7 +1291,7 @@ export async function runMotherFormStateMachine(options: {
           return String(inp?.value || target.innerText || '').trim();
         })()`);
         const surname = /随母/.test(settleType) ? (motherSurname || fatherSurname) : (fatherSurname || motherSurname);
-        babyNameValue = surname ? `${surname}宝宝` : '张宝宝';
+        babyNameValue = `${surname || '张'}${runBabyGivenName}`;
       }
       if (state.pageId === 'form-tab2' && !overrides.babyName?.trim()) {
         const expectedSurname = babyNameValue.slice(0, 1);
@@ -1296,9 +1301,14 @@ export async function runMotherFormStateMachine(options: {
           const inp = target?.querySelector('input');
           return String(inp?.value || '').trim();
         })()`);
-        if (!currentBabyName || currentBabyName === '测试宝宝' || (expectedSurname && !currentBabyName.startsWith(expectedSurname))) {
+        if (
+          !currentBabyName ||
+          currentBabyName === '测试宝宝' ||
+          currentBabyName.endsWith('宝宝') ||
+          (expectedSurname && !currentBabyName.startsWith(expectedSurname))
+        ) {
           await fillInputByLabel(cdp, ['婴儿姓名', '新生儿姓名'], babyNameValue, false);
-          await emitProgress(cdp, state.pageId, state.pageTitle, `已按随父/随母姓规则修正「婴儿姓名」= ${babyNameValue}`, onProgress);
+          await emitProgress(cdp, state.pageId, state.pageTitle, `已按随父/随母姓随机生成「婴儿姓名」= ${babyNameValue}`, onProgress);
         }
       }
       const defaults: Record<string, string> = {
