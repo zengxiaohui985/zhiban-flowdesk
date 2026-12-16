@@ -957,9 +957,10 @@ async function fillEmptyPickersAndInputs(
     await dispatchPointerAction(cdp, { type: 'click', x: clickX, y: clickY });
     await sleepWithAbort(580, signal);
 
-    // 在弹出的 Vant Picker / Cascader / ActionSheet 中完成真实坐标点选与确认（最多 3 层级联）
-    for (let level = 0; level < 3; level++) {
+    // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 4 步）
+    for (let level = 0; level < 4; level++) {
       const action = await cdp.eval<{ kind: 'none' | 'confirm' | 'option'; x: number; y: number } | null>(`(() => {
+        const level = ${level};
         const isVis = el => {
           if (!el) return false;
           const r = el.getBoundingClientRect();
@@ -970,23 +971,38 @@ async function fillEmptyPickersAndInputs(
           const r = el.getBoundingClientRect();
           return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
         };
-        const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet'))
+        const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup'))
           .filter(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay'));
         const popup = popups.sort((a, b) => Number(getComputedStyle(b).zIndex || 0) - Number(getComputedStyle(a).zIndex || 0))[0];
         if (!popup) return { kind: 'none', x: 0, y: 0 };
 
+        const confirmBtn = Array.from(popup.querySelectorAll('.van-picker__confirm, .van-nav-bar__right .van-nav-bar__text, .van-nav-bar__right, button, span, div, a'))
+          .find(el => isVis(el) && el.children.length === 0 && /^(确认|确定|完成)$/.test((el.innerText || '').trim()));
+
         // 1) 滚轮选择器（van-picker）：默认已定位第一项，直接点「确认 / 完成」
         const hasWheel = Boolean(popup.querySelector('.van-picker-column, .van-picker__columns'));
-        const confirmBtn = Array.from(popup.querySelectorAll('.van-picker__confirm, button, span, div, a'))
-          .find(el => isVis(el) && el.children.length === 0 && /^(确认|确定|完成)$/.test((el.innerText || '').trim()));
         if (hasWheel && confirmBtn) {
           return { kind: 'confirm', ...center(confirmBtn) };
         }
 
-        // 2) 级联 / 列表选择器：点第一项有效选项
+        // 2) 搜索列表选择器（tb-select-search-mobile__popup / popup__search-list）：先确保选中一项，再点右上角「完成」
+        const searchItems = Array.from(popup.querySelectorAll('.searchdata__item, .popup__search-item')).filter(isVis);
+        if (searchItems.length > 0) {
+          const selectedItem = searchItems.find(el => el.classList.contains('selected') || el.classList.contains('active'));
+          if (selectedItem && confirmBtn) {
+            return { kind: 'confirm', ...center(confirmBtn) };
+          }
+          return { kind: 'option', ...center(searchItems[0]) };
+        }
+
+        // 3) 级联 / 列表选择器：若非级联且已点选过一轮且存在「完成/确认」，则直接确认关闭
+        const isCascader = Boolean(popup.querySelector('.van-cascader, .van-cascader__option'));
+        if (!isCascader && level >= 1 && confirmBtn) {
+          return { kind: 'confirm', ...center(confirmBtn) };
+        }
         const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-action-sheet__item, .van-cell, li, [role="option"]'))
           .find(el => {
-            if (!isVis(el)) return false;
+            if (!isVis(el) || el.classList.contains('van-field')) return false;
             const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
             return t && !/^(请选择|取消|关闭|清空|确认|确定|完成)$/.test(t);
           });
