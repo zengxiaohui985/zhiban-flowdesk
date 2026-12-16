@@ -271,6 +271,185 @@ export async function captureViewportJpeg(cdp: CdpSession): Promise<Buffer | nul
   }
 }
 
+export async function startScreencast(
+  cdp: CdpSession,
+  onFrame: (jpeg: Buffer) => void,
+): Promise<() => Promise<void>> {
+  let stopped = false;
+  cdp.on('Page.screencastFrame', params => {
+    const data = typeof params.data === 'string' ? params.data : '';
+    const sessionId = typeof params.sessionId === 'number' ? params.sessionId : undefined;
+    if (sessionId !== undefined && !stopped) {
+      void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
+    }
+    if (data && !stopped) {
+      try {
+        onFrame(Buffer.from(data, 'base64'));
+      } catch {
+        // ignore decode error
+      }
+    }
+  });
+  await cdp.send('Page.startScreencast', {
+    format: 'jpeg',
+    quality: 68,
+    maxWidth: 402,
+    maxHeight: 844,
+    everyNthFrame: 1,
+  });
+  return async () => {
+    stopped = true;
+    try {
+      await cdp.send('Page.stopScreencast');
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export type BrowserInteractInput = {
+  type: 'click' | 'scroll' | 'text' | 'key';
+  x?: number;
+  y?: number;
+  deltaY?: number;
+  text?: string;
+  key?: string;
+};
+
+export async function dispatchPointerAction(cdp: CdpSession, input: BrowserInteractInput): Promise<void> {
+  const x = Math.max(0, Math.min(402, Math.round(input.x ?? 201)));
+  const y = Math.max(0, Math.min(844, Math.round(input.y ?? 422)));
+  if (input.type === 'click') {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    return;
+  }
+  if (input.type === 'scroll') {
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x,
+      y,
+      deltaX: 0,
+      deltaY: Math.round(input.deltaY ?? 240),
+    });
+    return;
+  }
+  if (input.type === 'text' && input.text) {
+    await cdp.send('Input.insertText', { text: input.text });
+    return;
+  }
+  if (input.type === 'key' && input.key) {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: input.key });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: input.key });
+  }
+}
+
+export type FormDomProbe = {
+  url: string;
+  capturedAt: number;
+  activeTabs: Array<{ text: string; className: string; bg: string; rect: { x: number; y: number; w: number; h: number } }>;
+  pickers: Array<{
+    label: string;
+    text: string;
+    tag: string;
+    className: string;
+    parentClass: string;
+    grandParentClass: string;
+    outerHtmlSample: string;
+    rect: { x: number; y: number; w: number; h: number };
+  }>;
+  popups: Array<{
+    tag: string;
+    className: string;
+    textSample: string;
+    outerHtmlSample: string;
+  }>;
+  buttons: Array<{ text: string; tag: string; className: string; disabled: boolean }>;
+};
+
+export async function inspectFormDom(cdp: CdpSession): Promise<FormDomProbe> {
+  const res = await cdp.eval<FormDomProbe>(`(() => {
+    const isVis = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const cls = el => (typeof el?.className === 'string' ? el.className.trim() : '');
+    const pickRect = el => {
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+    };
+    const activeTabs = Array.from(document.querySelectorAll('div, span, li, a, button'))
+      .filter(el => {
+        if (!isVis(el)) return false;
+        const r = el.getBoundingClientRect();
+        const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+        return r.top < 145 && r.width >= 48 && r.width <= 170 && r.height >= 22 && r.height <= 90 && t.length > 0 && t.length <= 24;
+      })
+      .slice(0, 12)
+      .map(el => ({
+        text: (el.innerText || '').replace(/\\s+/g, ' ').trim(),
+        className: cls(el),
+        bg: getComputedStyle(el).backgroundColor,
+        rect: pickRect(el),
+      }));
+
+    const pickers = Array.from(document.querySelectorAll('input, span, div, p'))
+      .filter(el => {
+        if (!isVis(el)) return false;
+        if (el.tagName !== 'INPUT' && el.children.length > 1) return false;
+        const val = (el.value || el.innerText || '').trim();
+        const ph = el.getAttribute?.('placeholder') || '';
+        return /^请选择/.test(val) || (!val && /请选择/.test(ph));
+      })
+      .slice(0, 20)
+      .map(el => {
+        let label = '';
+        let cur = el.parentElement;
+        for (let d = 0; cur && d < 5; d++, cur = cur.parentElement) {
+          const t = (cur.innerText || '').replace(/\\s+/g, ' ').trim();
+          if (t && t.length > 3 && t.length <= 80) { label = t; break; }
+        }
+        const host = el.parentElement?.parentElement || el.parentElement || el;
+        return {
+          label,
+          text: (el.value || el.innerText || el.getAttribute?.('placeholder') || '').trim(),
+          tag: el.tagName,
+          className: cls(el),
+          parentClass: cls(el.parentElement),
+          grandParentClass: cls(el.parentElement?.parentElement),
+          outerHtmlSample: (host.outerHTML || '').slice(0, 320),
+          rect: pickRect(el),
+        };
+      });
+
+    const popups = Array.from(document.querySelectorAll('.van-popup, .van-dialog, .van-picker, .van-cascader, .van-action-sheet, [role="dialog"], [class*="popup"], [class*="picker"], [class*="modal"]'))
+      .filter(isVis)
+      .slice(0, 6)
+      .map(el => ({
+        tag: el.tagName,
+        className: cls(el),
+        textSample: (el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 160),
+        outerHtmlSample: (el.outerHTML || '').slice(0, 360),
+      }));
+
+    const buttons = Array.from(document.querySelectorAll('button, [role="button"], .van-button'))
+      .filter(isVis)
+      .slice(0, 15)
+      .map(el => ({
+        text: (el.innerText || '').replace(/\\s+/g, ' ').trim(),
+        tag: el.tagName,
+        className: cls(el),
+        disabled: Boolean(el.disabled),
+      }));
+
+    return { url: location.href || '', capturedAt: Date.now(), activeTabs, pickers, popups, buttons };
+  })()`);
+  return res || { url: '', capturedAt: Date.now(), activeTabs: [], pickers: [], popups: [], buttons: [] };
+}
+
 export async function navigateAndWait(cdp: CdpSession, url: string, signal: AbortSignal, waitMs = 1800) {
   await cdp.send('Page.navigate', { url });
   await sleepWithAbort(waitMs, signal);
@@ -923,6 +1102,7 @@ export async function runMotherFormStateMachine(options: {
   await emitProgress(cdp, 'explain', '事项说明', '已进入出生一件事解读页', onProgress);
 
   const pageRetries = new Map<string, number>();
+  let lastReportedPageId = '';
 
   for (let tick = 0; tick < 45; tick++) {
     if (env === 'production' && isSaveHit()) {
@@ -934,6 +1114,11 @@ export async function runMotherFormStateMachine(options: {
     const state = await detectPageState(cdp);
     const retries = (pageRetries.get(state.pageId) || 0) + 1;
     pageRetries.set(state.pageId, retries);
+
+    if (state.pageId !== 'unknown' && state.pageId !== lastReportedPageId) {
+      lastReportedPageId = state.pageId;
+      await emitProgress(cdp, state.pageId, state.pageTitle, `已进入「${state.pageTitle}」`, onProgress);
+    }
 
     if (state.pageId === 'success') {
       await emitProgress(cdp, 'success', '提交成功', '母亲填报已提交成功', onProgress);

@@ -133,6 +133,8 @@ export function BirthE2ePage({
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState('');
+  const [tapRipple, setTapRipple] = useState<{ x: number; y: number; id: number } | null>(null);
+  const [probeBusy, setProbeBusy] = useState(false);
 
   // Drawers & modals
   const [configOpen, setConfigOpen] = useState(false);
@@ -204,7 +206,7 @@ export function BirthE2ePage({
     };
 
     void tick();
-    pollTimer.current = window.setInterval(() => void tick(), 900);
+    pollTimer.current = window.setInterval(() => void tick(), 400);
     return () => {
       if (pollTimer.current) {
         window.clearInterval(pollTimer.current);
@@ -391,6 +393,40 @@ export function BirthE2ePage({
   function copyText(text: string, label: string) {
     void navigator.clipboard?.writeText(text);
     message.success(`已复制${label}`);
+  }
+
+  async function handleCopyDomProbe(runId: string) {
+    setProbeBusy(true);
+    try {
+      const probe = await api<unknown>(`/birth-e2e/runs/${runId}/dom-probe`);
+      void navigator.clipboard?.writeText(JSON.stringify(probe, null, 2));
+      message.success('已复制当前页真实表单 DOM 结构');
+    } catch (err) {
+      message.warning(errorMessage(err));
+    } finally {
+      setProbeBusy(false);
+    }
+  }
+
+  function handlePhoneClick(e: React.MouseEvent<HTMLDivElement>) {
+    if (!inspectedRun || inspectedRun.status !== 'running') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const relY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const x = Math.round(relX * 402);
+    const y = Math.round(relY * 844);
+    setTapRipple({ x: relX * 100, y: relY * 100, id: Date.now() });
+    window.setTimeout(() => setTapRipple(null), 380);
+    void api(`/birth-e2e/runs/${inspectedRun.id}/interact`, { type: 'click', x, y }).catch(() => {});
+  }
+
+  function handlePhoneWheel(e: React.WheelEvent<HTMLDivElement>) {
+    if (!inspectedRun || inspectedRun.status !== 'running') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = rect.width ? Math.round(((e.clientX - rect.left) / rect.width) * 402) : 201;
+    const y = rect.height ? Math.round(((e.clientY - rect.top) / rect.height) * 844) : 422;
+    void api(`/birth-e2e/runs/${inspectedRun.id}/interact`, { type: 'scroll', x, y, deltaY: Math.round(e.deltaY) }).catch(() => {});
   }
 
   function handoffTo(target: 'cases' | 'birth-compare' | 'birth-complete', applyNo: string) {
@@ -833,23 +869,32 @@ export function BirthE2ePage({
                                   <div className="e2e-vnode-error-tip">{inspectedRun.diagnosis.suggestion}</div>
                                 )}
                                 <div className="e2e-vnode-error-actions">
-                                  <Button
-                                    size="small"
-                                    icon={<CopyOutlined aria-hidden />}
-                                    onClick={() =>
-                                      copyText(
-                                        [
-                                          `阶段：${focusedStage.title}`,
-                                          `节点：${sub.title}`,
-                                          `页面：${inspectedRun.currentPageTitle || '—'} (${inspectedRun.currentPageId || '—'})`,
-                                          `错误：${sub.detail || inspectedRun.failSummary || '—'}`,
-                                        ].join('\n'),
-                                        '错误现场',
-                                      )
-                                    }
-                                  >
-                                    复制错误现场
-                                  </Button>
+                                  <Space size={8} wrap>
+                                    <Button
+                                      size="small"
+                                      icon={<CopyOutlined aria-hidden />}
+                                      onClick={() =>
+                                        copyText(
+                                          [
+                                            `阶段：${focusedStage.title}`,
+                                            `节点：${sub.title}`,
+                                            `页面：${inspectedRun.currentPageTitle || '—'} (${inspectedRun.currentPageId || '—'})`,
+                                            `错误：${sub.detail || inspectedRun.failSummary || '—'}`,
+                                          ].join('\n'),
+                                          '错误现场',
+                                        )
+                                      }
+                                    >
+                                      复制错误现场
+                                    </Button>
+                                    <Button
+                                      size="small"
+                                      loading={probeBusy}
+                                      onClick={() => void handleCopyDomProbe(inspectedRun.id)}
+                                    >
+                                      复制表单 DOM
+                                    </Button>
+                                  </Space>
                                 </div>
                               </div>
                             )}
@@ -862,14 +907,14 @@ export function BirthE2ePage({
               )}
             </div>
 
-            {/* 右侧：实时手机预览屏（与左侧顶部阶段节点同一层级） */}
+            {/* 右侧：CDP 实时投屏 + 可点击接管（与左侧顶部阶段节点同一层级） */}
             {showPhonePreview && (
               <aside className="e2e-preview-col">
                 <div className="e2e-phone-card">
                   <div className="e2e-phone-head">
                     <span className={`e2e-live-dot is-${inspectedRun.status}`} />
                     <strong className="e2e-phone-title">
-                      {inspectedRun.currentPageTitle || (inspectedRun.status === 'running' ? '正在打开页面…' : '页面实时画面')}
+                      {inspectedRun.currentPageTitle || (inspectedRun.status === 'running' ? '实时连接中…' : '页面实时画面')}
                     </strong>
                     {inspectedRun.currentPageId && (
                       <Tag className="mono" style={{ marginInlineEnd: 0, fontSize: 11 }}>
@@ -878,27 +923,54 @@ export function BirthE2ePage({
                     )}
                   </div>
                   <div className="e2e-phone-viewport">
-                    {inspectedRun.frameSeq && inspectedRun.frameSeq > 0 ? (
-                      <img
-                        className="e2e-phone-img"
-                        src={`/api/birth-e2e/runs/${inspectedRun.id}/screen?seq=${inspectedRun.frameSeq}`}
-                        alt={inspectedRun.currentPageTitle || '实时页面画面'}
-                      />
+                    {inspectedRun.status === 'running' ? (
+                      <div
+                        className="e2e-phone-screen-box is-interactive"
+                        onClick={handlePhoneClick}
+                        onWheel={handlePhoneWheel}
+                        title="实时投屏：可直接点击或滚轮接管操作"
+                      >
+                        <img
+                          className="e2e-phone-img"
+                          src={`/api/birth-e2e/runs/${inspectedRun.id}/stream`}
+                          alt={inspectedRun.currentPageTitle || '实时投屏画面'}
+                          draggable={false}
+                        />
+                        {tapRipple && (
+                          <span
+                            key={tapRipple.id}
+                            className="e2e-tap-ripple"
+                            style={{ left: `${tapRipple.x}%`, top: `${tapRipple.y}%` }}
+                          />
+                        )}
+                      </div>
+                    ) : inspectedRun.frameSeq && inspectedRun.frameSeq > 0 ? (
+                      <div className="e2e-phone-screen-box">
+                        <img
+                          className="e2e-phone-img"
+                          src={`/api/birth-e2e/runs/${inspectedRun.id}/screen?seq=${inspectedRun.frameSeq}`}
+                          alt={inspectedRun.currentPageTitle || '定格画面'}
+                          draggable={false}
+                        />
+                      </div>
                     ) : (
                       <div className="e2e-phone-placeholder">
-                        {inspectedRun.status === 'running' ? (
-                          <>
-                            <LoadingOutlined style={{ fontSize: 22, color: '#007aff' }} />
-                            <span>正在连接本机 Chrome 获取实时画面…</span>
-                          </>
-                        ) : (
-                          <span>暂无页面画面快照</span>
-                        )}
+                        <span>暂无页面画面快照</span>
                       </div>
                     )}
                   </div>
                   <div className={`e2e-phone-foot ${inspectedRun.status === 'fail' ? 'is-fail' : ''}`}>
-                    {inspectedRun.currentAction || (inspectedRun.status === 'running' ? '等待页面状态机推进…' : '执行已结束')}
+                    <span className="e2e-phone-foot-text">
+                      {inspectedRun.currentAction || (inspectedRun.status === 'running' ? '实时投屏中 · 可直接点击接管' : '执行已结束')}
+                    </span>
+                    <Button
+                      size="small"
+                      type="text"
+                      loading={probeBusy}
+                      onClick={() => void handleCopyDomProbe(inspectedRun.id)}
+                    >
+                      探测 DOM
+                    </Button>
                   </div>
                 </div>
               </aside>

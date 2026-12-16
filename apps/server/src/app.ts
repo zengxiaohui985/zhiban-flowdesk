@@ -257,6 +257,63 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
       },
     });
   });
+  app.get('/api/birth-e2e/runs/:id/stream', c => {
+    const runId = c.req.param('id');
+    const encoder = new TextEncoder();
+    let unsubscribe: (() => void) | null = null;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const sendFrame = (jpeg: Buffer | null) => {
+          if (!jpeg) {
+            try { controller.close(); } catch { /* ignore */ }
+            unsubscribe?.();
+            unsubscribe = null;
+            return;
+          }
+          try {
+            const head = encoder.encode(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`);
+            const tail = encoder.encode('\r\n');
+            controller.enqueue(head);
+            controller.enqueue(new Uint8Array(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength));
+            controller.enqueue(tail);
+          } catch {
+            unsubscribe?.();
+            unsubscribe = null;
+          }
+        };
+        unsubscribe = birthE2e.subscribeFrames(runId, sendFrame);
+      },
+      cancel() {
+        unsubscribe?.();
+        unsubscribe = null;
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'multipart/x-mixed-replace; boundary=frame',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        Connection: 'keep-alive',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+  const interactSchema = z.object({
+    type: z.enum(['click', 'scroll', 'text', 'key']),
+    x: z.number().min(0).max(402).optional(),
+    y: z.number().min(0).max(844).optional(),
+    deltaY: z.number().min(-2000).max(2000).optional(),
+    text: z.string().max(200).optional(),
+    key: z.string().max(32).optional(),
+  });
+  app.post('/api/birth-e2e/runs/:id/interact', async c => {
+    const body = await input(c.req, interactSchema);
+    await birthE2e.interact(c.req.param('id'), body);
+    return c.json(ok({ dispatched: true }));
+  });
+  app.get('/api/birth-e2e/runs/:id/dom-probe', async c => {
+    const probe = await birthE2e.getDomProbe(c.req.param('id'));
+    return c.json(ok(probe));
+  });
   app.delete('/api/birth-e2e/runs/:id', c => { store.removeBirthE2eRun(c.req.param('id')); return c.json(ok(null)); });
   app.post('/api/birth-e2e/start', async c => c.json(ok(birthE2e.start(await input(c.req, birthE2eStartInput))), 201));
   app.post('/api/birth-e2e/stop', c => c.json(ok(birthE2e.stop())));

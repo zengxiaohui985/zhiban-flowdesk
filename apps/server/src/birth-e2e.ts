@@ -5,12 +5,18 @@ import type { ChildProcess } from 'node:child_process';
 import {
   captureViewportJpeg,
   cleanPersonName,
+  dispatchPointerAction,
+  inspectFormDom,
   launchLocalChrome,
   loginInChrome,
   resolveLocalChromePath,
   runFatherAuthStateMachine,
   runFatherSignStateMachine,
   runMotherFormStateMachine,
+  startScreencast,
+  type BrowserInteractInput,
+  type CdpSession,
+  type FormDomProbe,
   type StateMachineProgress,
 } from './birth-e2e-browser.ts';
 import type {
@@ -85,8 +91,16 @@ function makeInitialStages(mode: BirthE2eMode, env: LoginEnv): BirthE2eStage[] {
         ]
       : mode === 'ui'
         ? [
-            { id: 'form_tabs', title: '母亲 16 页全量填表与 8 事项 Tab 校验', status: 'pending' },
-            { id: 'bank_verify', title: '医保银行卡核验与出生医学证明样证确认', status: 'pending' },
+            { id: 'mother_prep', title: '事项说明与母亲授权确认', status: 'pending' },
+            { id: 'mother_guide', title: '条件预检、材料上传与智能引导', status: 'pending' },
+            { id: 'form_tab1', title: 'Tab 1 · 基本信息', status: 'pending' },
+            { id: 'form_tab2', title: 'Tab 2 · 婴儿落户信息', status: 'pending' },
+            { id: 'form_tab3', title: 'Tab 3 · 婴儿社保卡及医保参保', status: 'pending' },
+            { id: 'form_tab4', title: 'Tab 4 · 产妇生育保险待遇', status: 'pending' },
+            { id: 'form_tab5', title: 'Tab 5 · 育儿补贴', status: 'pending' },
+            { id: 'form_tab6', title: 'Tab 6 · 少儿住院互助基金', status: 'pending' },
+            { id: 'form_tab7', title: 'Tab 7 · 物流信息', status: 'pending' },
+            { id: 'form_tab8', title: 'Tab 8 · 附件与签章提交', status: 'pending' },
             { id: 'ui_submit', title: '母亲电子签章并提交生成办件', status: 'pending', endpoint: ENDPOINTS.saveBornDataV1 },
           ]
         : [{ id: 'skip_submit', title: '仅父亲签章模式跳过母亲填表', status: 'skip' }];
@@ -353,19 +367,101 @@ export function createBirthE2eRunner(options: {
   let activeRun: BirthE2eRun | null = null;
   let activeAbort: AbortController | null = null;
   let activeChild: ChildProcess | null = null;
+  let activeCdp: CdpSession | null = null;
   const screenFrames = new Map<string, Buffer>();
+  const frameSubscribers = new Map<string, Set<(frame: Buffer | null) => void>>();
+  const domProbes = new Map<string, FormDomProbe>();
+
+  const pushLiveFrame = (runId: string, frame: Buffer) => {
+    screenFrames.set(runId, frame);
+    if (screenFrames.size > 6) {
+      const oldest = screenFrames.keys().next().value;
+      if (oldest && oldest !== runId) screenFrames.delete(oldest);
+    }
+    const subs = frameSubscribers.get(runId);
+    if (subs) {
+      for (const cb of subs) cb(frame);
+    }
+    if (activeRun && activeRun.id === runId) {
+      activeRun.frameSeq = (activeRun.frameSeq || 0) + 1;
+    }
+  };
+
+  const closeFrameStream = (runId: string) => {
+    const subs = frameSubscribers.get(runId);
+    if (!subs) return;
+    for (const cb of subs) cb(null);
+    frameSubscribers.delete(runId);
+  };
+
+  const PAGE_TO_MOTHER_STEP: Record<string, string> = {
+    explain: 'mother_prep',
+    accredit: 'mother_prep',
+    precheck: 'mother_guide',
+    material: 'mother_guide',
+    guide: 'mother_guide',
+    'continue-overlay': 'mother_guide',
+    'form-tab1': 'form_tab1',
+    'form-tab2': 'form_tab2',
+    'form-tab3': 'form_tab3',
+    'form-tab4': 'form_tab4',
+    'form-tab5': 'form_tab5',
+    'form-tab6': 'form_tab6',
+    'form-tab7': 'form_tab7',
+    'form-tab8': 'form_tab8',
+    'sign-pad': 'ui_submit',
+    success: 'ui_submit',
+  };
+
+  const syncMotherStepFromPage = (
+    run: BirthE2eRun,
+    pageId: string,
+    action: string,
+    visitedSteps: Set<string>,
+    stepStartedAt: Map<string, number>,
+  ) => {
+    const targetStepId = PAGE_TO_MOTHER_STEP[pageId];
+    if (!targetStepId) return;
+    const st = run.stages.find(s => s.key === 'mother_submit');
+    if (!st) return;
+    const targetIdx = st.steps.findIndex(s => s.id === targetStepId);
+    if (targetIdx < 0) return;
+
+    visitedSteps.add(targetStepId);
+    if (!stepStartedAt.has(targetStepId)) {
+      stepStartedAt.set(targetStepId, Date.now());
+    }
+
+    const now = Date.now();
+    st.steps.forEach((step, idx) => {
+      if (idx < targetIdx) {
+        if (visitedSteps.has(step.id)) {
+          if (step.status !== 'pass') {
+            step.status = 'pass';
+            const started = stepStartedAt.get(step.id);
+            if (started && step.durationMs == null) step.durationMs = now - started;
+          }
+        } else {
+          step.status = 'skip';
+          step.detail = '本次流程未涉及，自动跳过';
+        }
+      } else if (idx === targetIdx) {
+        step.status = 'running';
+        step.detail = action;
+      } else {
+        step.status = 'pending';
+        step.detail = undefined;
+      }
+    });
+    options.store.saveBirthE2eRun(run);
+  };
 
   const recordFrame = (run: BirthE2eRun, info: StateMachineProgress, stageKey?: BirthE2eStage['key']) => {
     run.currentPageId = info.pageId;
     run.currentPageTitle = info.pageTitle;
     run.currentAction = info.action;
     if (info.frame) {
-      screenFrames.set(run.id, info.frame);
-      if (screenFrames.size > 6) {
-        const oldest = screenFrames.keys().next().value;
-        if (oldest) screenFrames.delete(oldest);
-      }
-      run.frameSeq = (run.frameSeq || 0) + 1;
+      pushLiveFrame(run.id, info.frame);
     }
     if (stageKey) {
       const st = run.stages.find(s => s.key === stageKey);
@@ -721,8 +817,14 @@ export function createBirthE2eRunner(options: {
 
     const browser = await launchLocalChrome({ env: run.env, headed: opts.headed, customChromePath: customExe });
     let failedKeepOpen = false;
+    let stopScreencast: (() => Promise<void>) | null = null;
     try {
       const { cdp } = browser;
+      activeCdp = cdp;
+      stopScreencast = await startScreencast(cdp, buf => {
+        pushLiveFrame(run.id, buf);
+      });
+
       const sso = await createSsoSession(run.env, pair.motherUserId, fetcher, signal);
       if (run.mode !== 'sign') {
         await loginInChrome(cdp, origin, pair.motherUserId, signal);
@@ -730,7 +832,7 @@ export function createBirthE2eRunner(options: {
         recordFrame(run, { pageId: 'sso', pageTitle: 'SSO 登录成功', action: `母亲 ${motherClean} 已登录`, frame }, 'precheck');
         pushLog(run, 'info', `母亲账号 ${motherClean} 已通过 SSO 登录本机 Chrome`, 'precheck');
       }
-      updateSubStep(run, 'precheck', 'sso', { status: 'pass', durationMs: Date.now() - tPre, detail: '本机 Chrome 已就绪' });
+      updateSubStep(run, 'precheck', 'sso', { status: 'pass', durationMs: Date.now() - tPre, detail: '本机 Chrome 实时投屏已就绪' });
 
       updateSubStep(run, 'precheck', 'ycf', { status: 'running' });
       const tYcf = Date.now();
@@ -754,15 +856,15 @@ export function createBirthE2eRunner(options: {
       updateStage(run, 'precheck', { status: 'pass', durationMs: Date.now() - tPre, summary: '前置自检完成' });
 
       if (run.mode === 'ui') {
-        // Stage 2: 父亲授权（状态机驱动）
+        // Stage 2: 父亲授权（先让浏览器切入父亲登录，再推进左侧状态）
         const tAuth = Date.now();
-        updateStage(run, 'father_auth', { status: 'running', summary: '正在执行父亲授权状态机…' });
+        updateStage(run, 'father_auth', { status: 'running', summary: '正在切换父亲账号登录…' });
         if (pair.fatherUserId.trim()) {
-          updateSubStep(run, 'father_auth', 'father_login', { status: 'running' });
+          updateSubStep(run, 'father_auth', 'father_login', { status: 'running', detail: `正在登录父亲账号 ${fatherClean}…` });
           await loginInChrome(cdp, origin, pair.fatherUserId.trim(), signal);
           updateSubStep(run, 'father_auth', 'father_login', { status: 'pass', detail: `父亲 ${fatherClean} 已登录` });
 
-          updateSubStep(run, 'father_auth', 'father_confirm', { status: 'running' });
+          updateSubStep(run, 'father_auth', 'father_confirm', { status: 'running', detail: '正在打开父亲授权页…' });
           await runFatherAuthStateMachine({
             cdp,
             explainUrl,
@@ -780,9 +882,10 @@ export function createBirthE2eRunner(options: {
         }
         updateStage(run, 'father_auth', { status: 'pass', durationMs: Date.now() - tAuth, summary: '父亲授权阶段完成' });
 
-        // Stage 3: 母亲全量 UI 填表（页面状态机驱动 + 实时抓帧）
+        // Stage 3: 母亲全量 UI 填表（按真实 Tab 1~8 逐页 1:1 严格同步）
         const tSub = Date.now();
-        updateStage(run, 'mother_submit', { status: 'running', summary: '正在执行母亲填报页面状态机…' });
+        updateStage(run, 'mother_submit', { status: 'running', summary: '正在切回母亲账号并进入填报页…' });
+        updateSubStep(run, 'mother_submit', 'mother_prep', { status: 'running', detail: `正在登录母亲账号 ${motherClean}…` });
         await loginInChrome(cdp, origin, pair.motherUserId, signal);
 
         let saveHit = false;
@@ -794,7 +897,9 @@ export function createBirthE2eRunner(options: {
           }
         });
 
-        updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'running' });
+        const stepStartedAt = new Map<string, number>([['mother_prep', Date.now()]]);
+        const visitedSteps = new Set<string>(['mother_prep']);
+
         await runMotherFormStateMachine({
           cdp,
           env: run.env,
@@ -805,21 +910,13 @@ export function createBirthE2eRunner(options: {
           isSaveHit: () => saveHit,
           onProgress: info => {
             recordFrame(run, info, 'mother_submit');
-            if (info.pageId === 'form-tab8' || info.pageId === 'sign-pad') {
-              updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'pass', detail: '8 事项表单已完成填报' });
-              updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'running', detail: `${info.pageTitle}：${info.action}` });
-              updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'pending', detail: undefined });
-            } else {
-              updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'running', detail: `${info.pageTitle}：${info.action}` });
-              updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'pending', detail: undefined });
-            }
+            syncMotherStepFromPage(run, info.pageId, info.action, visitedSteps, stepStartedAt);
           },
           onLog: (level, msg) => pushLog(run, level, msg, 'mother_submit'),
         });
 
-        updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'pass', detail: '多页表单状态机已推进完成' });
-        updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'pass', detail: '银行核验与样证核对已处理' });
-        updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'running' });
+        // 填表状态机结束后，回查新生办件编码
+        syncMotherStepFromPage(run, 'success', '正在回查办件编码…', visitedSteps, stepStartedAt);
         for (const path of [`${ENDPOINTS.pendingFatherSign}?pageNo=1&pageSize=10`, `${ENDPOINTS.myApplies}?pageNo=1&pageSize=10`]) {
           const listRes = await sso.request(path, { method: 'GET' });
           const dataObj = listRes.json?.data && typeof listRes.json.data === 'object' ? (listRes.json.data as Record<string, unknown>) : null;
@@ -873,6 +970,12 @@ export function createBirthE2eRunner(options: {
         level: 'success',
       };
     } catch (err) {
+      try {
+        const probe = await inspectFormDom(browser.cdp);
+        domProbes.set(run.id, probe);
+      } catch {
+        // ignore probe error
+      }
       const failFrame = await captureViewportJpeg(browser.cdp);
       if (failFrame) {
         recordFrame(run, { pageId: run.currentPageId || 'error', pageTitle: run.currentPageTitle || '异常现场', action: '已定格异常瞬间画面', frame: failFrame });
@@ -883,6 +986,9 @@ export function createBirthE2eRunner(options: {
       }
       throw err;
     } finally {
+      if (stopScreencast) await stopScreencast();
+      activeCdp = null;
+      closeFrameStream(run.id);
       if (!failedKeepOpen) {
         await browser.close();
       }
@@ -899,6 +1005,36 @@ export function createBirthE2eRunner(options: {
     },
     getScreenFrame(id: string): Buffer | null {
       return screenFrames.get(id) ?? null;
+    },
+    subscribeFrames(id: string, cb: (frame: Buffer | null) => void): () => void {
+      let set = frameSubscribers.get(id);
+      if (!set) {
+        set = new Set();
+        frameSubscribers.set(id, set);
+      }
+      set.add(cb);
+      const current = screenFrames.get(id);
+      if (current) cb(current);
+      return () => {
+        set?.delete(cb);
+        if (set && set.size === 0) frameSubscribers.delete(id);
+      };
+    },
+    async interact(id: string, action: BrowserInteractInput): Promise<void> {
+      if (!activeCdp || activeRun?.id !== id || activeRun?.status !== 'running') {
+        throw new AppError('NOT_RUNNING', '当前任务未在浏览器运行中，无法进行画面交互', 409);
+      }
+      await dispatchPointerAction(activeCdp, action);
+    },
+    async getDomProbe(id: string): Promise<FormDomProbe> {
+      if (activeCdp && activeRun?.id === id && activeRun?.status === 'running') {
+        const probe = await inspectFormDom(activeCdp);
+        domProbes.set(id, probe);
+        return probe;
+      }
+      const cached = domProbes.get(id);
+      if (cached) return cached;
+      throw new AppError('NOT_FOUND', '暂无该次执行的表单 DOM 探测快照', 404);
     },
     async resetBron(input: BirthE2eResetInput): Promise<BirthE2eResetResult> {
       if (input.env === 'production') {
