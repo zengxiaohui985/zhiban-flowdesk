@@ -584,7 +584,8 @@ export async function detectPageState(cdp: CdpSession): Promise<DetectedPageStat
           })
           .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim());
 
-        const activeTab = (topActiveByClass[0] || topActiveByStyle[0] || '').trim();
+        // .tb-scene-form__tab-item.actived 会保留所有已走过的步骤，最后一个才是当前激活 Tab
+        const activeTab = (exactSceneTab.length > 0 ? exactSceneTab[exactSceneTab.length - 1] : (topActiveByClass[0] || topActiveByStyle[0] || '')).trim();
 
         // 2. 提取表单主体区（y >= 130）与底部按钮，用于无高亮命中时的语义兜底
         const bodyFieldsText = Array.from(document.querySelectorAll('.van-cell, .van-field, label, .form-item, h1, h2, h3, h4, p, div'))
@@ -1272,13 +1273,41 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId.startsWith('form-tab')) {
+      const motherClean = cleanPersonName(pair.motherName);
+      const fatherSurname = fatherName ? fatherName.slice(0, 1) : '';
+      const motherSurname = motherClean ? motherClean.slice(0, 1) : '';
+      let babyNameValue = overrides.babyName?.trim() || '';
+      if (!babyNameValue) {
+        const settleType = await cdp.eval<string>(`(() => {
+          const cells = Array.from(document.querySelectorAll('.van-cell, .van-field'));
+          const target = cells.find(c => (c.innerText || '').includes('婴儿落户类型'));
+          if (!target) return '';
+          const inp = target.querySelector('input');
+          return String(inp?.value || target.innerText || '').trim();
+        })()`);
+        const surname = /随母/.test(settleType) ? (motherSurname || fatherSurname) : (fatherSurname || motherSurname);
+        babyNameValue = surname ? `${surname}宝宝` : '张宝宝';
+      }
+      if (state.pageId === 'form-tab2' && !overrides.babyName?.trim()) {
+        const expectedSurname = babyNameValue.slice(0, 1);
+        const currentBabyName = await cdp.eval<string>(`(() => {
+          const cells = Array.from(document.querySelectorAll('.van-cell, .van-field'));
+          const target = cells.find(c => (c.innerText || '').includes('婴儿姓名'));
+          const inp = target?.querySelector('input');
+          return String(inp?.value || '').trim();
+        })()`);
+        if (!currentBabyName || currentBabyName === '测试宝宝' || (expectedSurname && !currentBabyName.startsWith(expectedSurname))) {
+          await fillInputByLabel(cdp, ['婴儿姓名', '新生儿姓名'], babyNameValue, false);
+          await emitProgress(cdp, state.pageId, state.pageTitle, `已按随父/随母姓规则修正「婴儿姓名」= ${babyNameValue}`, onProgress);
+        }
+      }
       const defaults: Record<string, string> = {
         产妇职业: '测试产妇职业',
         产妇工作单位: '上海测试单位',
         配偶职业: '测试配偶职业',
         配偶工作单位: '上海测试单位',
         现居地址门牌号: '68号',
-        婴儿姓名: overrides.babyName || '测试宝宝',
+        婴儿姓名: babyNameValue,
         银行账号: overrides.bankCardNo || '6222021001001234567',
         开户行: overrides.bankName || '',
         收件人: overrides.receiverName || cleanPersonName(pair.motherName),
