@@ -1087,8 +1087,9 @@ async function fillEmptyPickersAndInputs(
     });
 
     // 在弹出的 Vant Picker / Cascader / Search-Select / ActionSheet 中完成真实坐标点选与确认（最多 16 步，按接口返回驱动）
+    let lastPickerNote = 'no-popup';
     for (let level = 0; level < 16; level++) {
-      const action = await cdp.eval<{ kind: 'none' | 'wait' | 'confirm' | 'cascader' | 'option'; x: number; y: number } | null>(`(() => {
+      const action = await cdp.eval<{ kind: 'none' | 'wait' | 'confirm' | 'cascader' | 'option'; x: number; y: number; note?: string } | null>(`(() => {
         const level = ${level};
         const isVis = el => {
           if (!el) return false;
@@ -1100,18 +1101,48 @@ async function fillEmptyPickersAndInputs(
           const r = el.getBoundingClientRect();
           return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
         };
-        const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup'))
-          .filter(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay'));
+        const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet, .tb-select-search-mobile__popup, [class*="popup"]'))
+          .filter(el => {
+            if (!isVis(el) || el.classList.contains('van-dialog') || el.classList.contains('van-overlay') || el.classList.contains('van-toast')) return false;
+            const cls = typeof el.className === 'string' ? el.className : '';
+            if (/(van-popup|van-picker|van-cascader|van-action-sheet|tb-select-search-mobile__popup)/.test(cls)) return true;
+            const r = el.getBoundingClientRect();
+            const pos = getComputedStyle(el).position;
+            return (pos === 'fixed' || pos === 'absolute') && r.height >= 100 && r.width >= 200;
+          });
         const popup = popups.sort((a, b) => Number(getComputedStyle(b).zIndex || 0) - Number(getComputedStyle(a).zIndex || 0))[0];
-        if (!popup) return { kind: 'none', x: 0, y: 0 };
+        if (!popup) return { kind: 'none', x: 0, y: 0, note: 'no-popup' };
+
+        const popupCls = (typeof popup.className === 'string' ? popup.className : '').slice(0, 60);
 
         const confirmBtn = Array.from(popup.querySelectorAll('.van-picker__confirm, .van-nav-bar__right .van-nav-bar__text, .van-nav-bar__right, button, span, div, a'))
           .find(el => isVis(el) && el.children.length === 0 && /^(确认|确定|完成)$/.test((el.innerText || '').trim()));
 
-        // 1) 滚轮选择器（van-picker）：默认已定位第一项，直接点「确认 / 完成」
-        const hasWheel = Boolean(popup.querySelector('.van-picker-column, .van-picker__columns'));
-        if (hasWheel && confirmBtn) {
-          return { kind: 'confirm', ...center(confirmBtn) };
+        // 1) 滚轮选择器（van-picker / 多列联动）：先确认不在 loading 且选项已加载，若当前项是「请选择」则先点真实项，再点「确认 / 完成」
+        const wheelCols = Array.from(popup.querySelectorAll('.van-picker-column')).filter(isVis);
+        const hasWheel = wheelCols.length > 0 || Boolean(popup.querySelector('.van-picker__columns'));
+        if (hasWheel) {
+          const wheelLoading = Array.from(popup.querySelectorAll('.van-picker__loading, .van-loading')).some(isVis);
+          const allItems = wheelCols.flatMap(col => Array.from(col.querySelectorAll('.van-picker-column__item')));
+          if (wheelLoading || allItems.length === 0) {
+            return { kind: 'wait', x: 0, y: 0, note: 'wheel-loading' };
+          }
+          for (const col of wheelCols) {
+            const sel = col.querySelector('.van-picker-column__item--selected');
+            const selText = (sel?.innerText || '').trim();
+            if (!selText || /^(请选择|暂不选择)$/.test(selText)) {
+              const realOpt = Array.from(col.querySelectorAll('.van-picker-column__item')).find(el => {
+                const t = (el.innerText || '').trim();
+                return t && !/^(请选择|暂不选择)$/.test(t) && isVis(el);
+              });
+              if (realOpt) {
+                return { kind: 'option', ...center(realOpt), note: 'wheel-select-real' };
+              }
+            }
+          }
+          if (confirmBtn) {
+            return { kind: 'confirm', ...center(confirmBtn), note: 'wheel-confirm' };
+          }
         }
 
         // 2) 搜索列表选择器（tb-select-search-mobile__popup / popup__search-list）：先确保选中一项，再点右上角「完成」
@@ -1119,9 +1150,9 @@ async function fillEmptyPickersAndInputs(
         if (searchItems.length > 0) {
           const selectedItem = searchItems.find(el => el.classList.contains('selected') || el.classList.contains('active'));
           if (selectedItem && confirmBtn) {
-            return { kind: 'confirm', ...center(confirmBtn) };
+            return { kind: 'confirm', ...center(confirmBtn), note: 'search-confirm' };
           }
-          return { kind: 'option', ...center(searchItems[0]) };
+          return { kind: 'option', ...center(searchItems[0]), note: 'search-pick' };
         }
 
         // 3) 级联选择器（van-cascader / tb-addr-cascade-mobile__popup）：
@@ -1144,19 +1175,19 @@ async function fillEmptyPickersAndInputs(
           if (activePaneOpts.length > 0) {
             const alreadySelectedInPane = activePaneOpts.some(el => el.classList.contains('van-cascader__option--selected'));
             if (alreadySelectedInPane) {
-              return { kind: 'wait', x: 0, y: 0 };
+              return { kind: 'wait', x: 0, y: 0, note: 'cascader-sliding' };
             }
             const preferred = activePaneOpts.find(el => (el.innerText || '').trim() === '上海市') || activePaneOpts[0];
             preferred.scrollIntoView({ block: 'center', behavior: 'instant' });
-            return { kind: 'cascader', ...center(preferred) };
+            return { kind: 'cascader', ...center(preferred), note: 'cascader-pick' };
           }
           // 级联弹窗仍在打开但下一级选项正在由 /born/region/query 异步加载，继续等待而不提前退出
-          return { kind: 'wait', x: 0, y: 0 };
+          return { kind: 'wait', x: 0, y: 0, note: 'cascader-loading' };
         }
 
         // 4) 其他列表选择器：若非级联且已点选过一轮且存在「完成/确认」，则直接确认关闭
         if (!cascaderRoot && level >= 1 && confirmBtn) {
-          return { kind: 'confirm', ...center(confirmBtn) };
+          return { kind: 'confirm', ...center(confirmBtn), note: 'list-confirm' };
         }
         const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-action-sheet__item, .van-cell, li, [role="option"]'))
           .find(el => {
@@ -1167,15 +1198,16 @@ async function fillEmptyPickersAndInputs(
             return t && !/^(请选择|取消|关闭|清空|确认|确定|完成)$/.test(t);
           });
         if (opt) {
-          return { kind: 'option', ...center(opt) };
+          return { kind: 'option', ...center(opt), note: 'list-pick' };
         }
 
         if (confirmBtn) {
-          return { kind: 'confirm', ...center(confirmBtn) };
+          return { kind: 'confirm', ...center(confirmBtn), note: 'fallback-confirm' };
         }
-        return { kind: 'none', x: 0, y: 0 };
+        return { kind: 'none', x: 0, y: 0, note: 'unmatched:' + popupCls };
       })()`);
 
+      if (action?.note) lastPickerNote = action.note;
       if (!action || action.kind === 'none') break;
       if (action.kind === 'wait') {
         await sleepWithAbort(450, signal);
@@ -1192,8 +1224,14 @@ async function fillEmptyPickersAndInputs(
           noApiGraceMs: 620,
         });
       } else {
-        await dispatchPointerAction(cdp, { type: 'click', x: action.x, y: action.y });
-        await sleepWithAbort(420, signal);
+        await runActionAndWaitForApis({
+          cdp,
+          signal,
+          trigger: () => dispatchPointerAction(cdp, { type: 'click', x: action.x, y: action.y }),
+          maxWaitMs: 6_000,
+          settleMs: 380,
+          noApiGraceMs: 450,
+        });
       }
       if (action.kind === 'confirm') break;
     }
@@ -1227,6 +1265,8 @@ async function fillEmptyPickersAndInputs(
     if (selectedValue) {
       filled += 1;
       if (onAction) await onAction(`已选择「${nextPicker.label}」= ${selectedValue}`);
+    } else if (onAction) {
+      await onAction(`未选出「${nextPicker.label}」（${lastPickerNote}）`);
     }
   }
 
