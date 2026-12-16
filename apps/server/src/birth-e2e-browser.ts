@@ -1517,30 +1517,67 @@ async function fillEmptyPickersAndInputs(
 
 async function drawSignatureOnCanvas(cdp: CdpSession, signal: AbortSignal): Promise<boolean> {
   const rect = await cdp.eval<{ x: number; y: number; w: number; h: number } | null>(`(() => {
-    const c = Array.from(document.querySelectorAll('canvas')).find(el => {
+    const isVis = el => {
+      if (!el) return false;
       const r = el.getBoundingClientRect();
-      return r.width >= 150 && r.height >= 80;
-    });
-    if (!c) return null;
-    const r = c.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width >= 100 && r.height >= 80 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+    };
+    const preferred = Array.from(document.querySelectorAll('.tb-seal-mobile canvas')).filter(el => isVis(el) && el.id !== 'canvas_copy');
+    const all = preferred.length > 0 ? preferred : Array.from(document.querySelectorAll('canvas')).filter(isVis);
+    const best = all.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return rb.width * rb.height - ra.width * ra.height;
+    })[0];
+    if (!best) return null;
+    const r = best.getBoundingClientRect();
     return { x: r.left, y: r.top, w: r.width, h: r.height };
   })()`);
   if (!rect) return false;
 
-  const startX = Math.round(rect.x + rect.w * 0.22);
-  const startY = Math.round(rect.y + rect.h * 0.52);
-  const midX = Math.round(rect.x + rect.w * 0.52);
-  const midY = Math.round(rect.y + rect.h * 0.38);
-  const endX = Math.round(rect.x + rect.w * 0.78);
-  const endY = Math.round(rect.y + rect.h * 0.58);
+  const clampX = (v: number) => Math.max(2, Math.min(400, Math.round(v)));
+  const clampY = (v: number) => Math.max(2, Math.min(842, Math.round(v)));
+  const points = [
+    { x: clampX(rect.x + rect.w * 0.35), y: clampY(rect.y + rect.h * 0.25) },
+    { x: clampX(rect.x + rect.w * 0.52), y: clampY(rect.y + rect.h * 0.36) },
+    { x: clampX(rect.x + rect.w * 0.42), y: clampY(rect.y + rect.h * 0.48) },
+    { x: clampX(rect.x + rect.w * 0.62), y: clampY(rect.y + rect.h * 0.58) },
+    { x: clampX(rect.x + rect.w * 0.48), y: clampY(rect.y + rect.h * 0.70) },
+    { x: clampX(rect.x + rect.w * 0.66), y: clampY(rect.y + rect.h * 0.78) },
+  ];
 
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1 });
-  await sleepWithAbort(60, signal);
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: midX, y: midY, button: 'left' });
-  await sleepWithAbort(60, signal);
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: endX, y: endY, button: 'left' });
-  await sleepWithAbort(60, signal);
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1 });
+  // 1) 移动端真实触控笔画（tb-seal-mobile 签名画布监听 touchstart/touchmove/touchend）
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: points[0].x, y: points[0].y, radiusX: 2, radiusY: 2, force: 1, id: 1 }],
+  });
+  for (let i = 1; i < points.length; i++) {
+    await sleepWithAbort(35, signal);
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: points[i].x, y: points[i].y, radiusX: 2, radiusY: 2, force: 1, id: 1 }],
+    });
+  }
+  await sleepWithAbort(35, signal);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await sleepWithAbort(180, signal);
+
+  // 2) 若签名板「提交」按钮仍置灰，补充一次鼠标拖拽兼容桌面监听画布
+  const stillDisabled = await cdp.eval<boolean>(`(() => {
+    const btn = Array.from(document.querySelectorAll('.tb-seal-mobile button, .van-popup button'))
+      .find(b => /^(提交|确定|确认签章)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()));
+    return Boolean(btn && (btn.disabled || btn.classList.contains('van-button--disabled')));
+  })()`);
+  if (stillDisabled) {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: points[0].x, y: points[0].y, button: 'left', clickCount: 1 });
+    for (let i = 1; i < points.length; i++) {
+      await sleepWithAbort(35, signal);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: points[i].x, y: points[i].y, button: 'left' });
+    }
+    await sleepWithAbort(35, signal);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: points[points.length - 1].x, y: points[points.length - 1].y, button: 'left', clickCount: 1 });
+  }
   return true;
 }
 
@@ -2284,14 +2321,36 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId === 'sign-pad') {
-      await drawSignatureOnCanvas(cdp, signal);
-      await sleepWithAbort(400, signal);
-      await clickButtonByText(cdp, ['提 交', '提交', '确定']);
-      await sleepWithAbort(800, signal);
-      await clickButtonByText(cdp, ['返回']);
-      onLog('info', '[母亲电子签章] 已完成手写签名并提交');
-      await emitProgress(cdp, 'sign-pad', '母亲电子签章', '已完成手写签名', onProgress);
-      await sleepWithAbort(1200, signal);
+      const drawn = await drawSignatureOnCanvas(cdp, signal);
+      await sleepWithAbort(350, signal);
+      const signRun = await runActionAndWaitForApis({
+        cdp,
+        signal,
+        trigger: () =>
+          cdp.eval<string | null>(`(() => {
+            const isVis = el => {
+              if (!el) return false;
+              const r = el.getBoundingClientRect();
+              const s = getComputedStyle(el);
+              return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+            };
+            const scope = document.querySelector('.tb-seal-mobile') || document;
+            const btns = Array.from(scope.querySelectorAll('button, .van-button')).filter(isVis);
+            const target = btns.find(
+              b => !b.disabled && !b.classList.contains('van-button--disabled') && /^(提交|确定|确认签章)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()),
+            );
+            if (!target) return null;
+            const label = (target.innerText || '').replace(/\\s+/g, '').trim();
+            target.click();
+            return label;
+          })()`),
+        maxWaitMs: 12_000,
+        settleMs: 600,
+        noApiGraceMs: 1_500,
+      });
+      const clicked = signRun.result || (await clickButtonByText(cdp, ['提 交', '确定', '确认签章']));
+      onLog('info', `[母亲电子签章] 画布绘制=${drawn}，点击「${clicked || '未解锁'}」，接口 ${signRun.seenCount} 个(${signRun.elapsedMs}ms)`);
+      await emitProgress(cdp, 'sign-pad', '母亲电子签章', clicked ? `已完成手写签名并点击「${clicked}」` : '已完成手写签名，等待提交按钮解锁', onProgress);
       continue;
     }
 
@@ -2368,12 +2427,36 @@ export async function runFatherSignStateMachine(options: {
       continue;
     }
     if (state.pageId === 'sign-pad') {
-      await drawSignatureOnCanvas(cdp, signal);
-      await sleepWithAbort(450, signal);
-      await clickButtonByText(cdp, ['提 交', '提交', '确认签章']);
-      onLog('info', '[手写签名板] 已自动绘制签名并提交');
-      await emitProgress(cdp, 'sign-pad', '手写签名板', '自动完成手写签名并提交', onProgress);
-      await sleepWithAbort(1600, signal);
+      const drawn = await drawSignatureOnCanvas(cdp, signal);
+      await sleepWithAbort(350, signal);
+      const signRun = await runActionAndWaitForApis({
+        cdp,
+        signal,
+        trigger: () =>
+          cdp.eval<string | null>(`(() => {
+            const isVis = el => {
+              if (!el) return false;
+              const r = el.getBoundingClientRect();
+              const s = getComputedStyle(el);
+              return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+            };
+            const scope = document.querySelector('.tb-seal-mobile') || document;
+            const btns = Array.from(scope.querySelectorAll('button, .van-button')).filter(isVis);
+            const target = btns.find(
+              b => !b.disabled && !b.classList.contains('van-button--disabled') && /^(提交|确定|确认签章)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()),
+            );
+            if (!target) return null;
+            const label = (target.innerText || '').replace(/\\s+/g, '').trim();
+            target.click();
+            return label;
+          })()`),
+        maxWaitMs: 12_000,
+        settleMs: 600,
+        noApiGraceMs: 1_500,
+      });
+      const clicked = signRun.result || (await clickButtonByText(cdp, ['提 交', '提交', '确认签章']));
+      onLog('info', `[手写签名板] 画布绘制=${drawn}，点击「${clicked || '未解锁'}」，接口 ${signRun.seenCount} 个(${signRun.elapsedMs}ms)`);
+      await emitProgress(cdp, 'sign-pad', '手写签名板', clicked ? `自动完成手写签名并点击「${clicked}」` : '自动完成手写签名', onProgress);
       continue;
     }
     await sleepWithAbort(800, signal);
