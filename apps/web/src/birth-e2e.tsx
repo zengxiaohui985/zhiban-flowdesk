@@ -867,23 +867,23 @@ export function BirthE2ePage({
             <Input placeholder="默认 TESTGJBM001（每次自动拼接时间戳防重）" allowClear />
           </Form.Item>
 
-          <Divider titlePlacement="left">模板与本地 UI 引擎</Divider>
+          <Divider titlePlacement="left">内置模板与本机浏览器（均已默认就绪）</Divider>
           <Form.Item
             name="templatePath"
-            label="极速造件 saveBornData JSON 模板路径"
-            extra="本地绝对路径（如 sh_bron/regression/templates/saveBornData_v1.json）；若下方直接粘贴了 JSON 则优先使用粘贴内容。"
+            label="自定义 saveBornData JSON 模板路径（可选）"
+            extra="留空默认使用工作台内置全量模板（139 业务字段 + 62 公共字段）；如需覆盖可填写本地 JSON 路径。"
           >
-            <Input placeholder="/Users/.../saveBornData_v1.json" allowClear />
+            <Input placeholder="留空使用内置模板" allowClear />
           </Form.Item>
-          <Form.Item name="templateJson" label="或直接粘贴 saveBornData JSON 模板">
-            <Input.TextArea rows={4} placeholder='{"paramsJson":{"fieldList":[...],"commonField":[...]}}' className="mono" />
+          <Form.Item name="templateJson" label="或直接粘贴覆盖 JSON 模板（可选）">
+            <Input.TextArea rows={3} placeholder="留空使用内置模板" className="mono" />
           </Form.Item>
           <Form.Item
             name="engineDir"
-            label="本地 UI 回放引擎目录 (sh_bron)"
-            extra="仅「完整 UI 填表」和「仅父亲签章」模式需要，需包含 regression/bin/run-e2e.js。"
+            label="本机 Chrome / Edge 可执行路径（可选）"
+            extra="留空自动探测本机 Google Chrome / Microsoft Edge；无需安装任何外部依赖或脚本。"
           >
-            <Input placeholder="/Users/.../sh_bron" allowClear />
+            <Input placeholder="留空自动探测 /Applications/Google Chrome.app/..." allowClear />
           </Form.Item>
           <Form.Item name="recordingName" label="UI 录制流名称">
             <Input placeholder="mother_apply_v1" allowClear />

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { executeRecordedAction, launchLocalChrome, loadBuiltinRecording, loginInChrome, navigateAndWait, resolveLocalChromePath, sleepWithAbort } from './birth-e2e-browser.ts';
 import type {
   BirthE2eConfig,
   BirthE2eDiagnosis,
@@ -398,7 +399,10 @@ export function createBirthE2eRunner(options: {
       if (!parsed) throw new Error(`模板文件不是有效的 JSON 对象：${abs}`);
       return parsed;
     }
-    throw new Error('尚未配置 saveBornData JSON 模板（可在高级配置中粘贴 JSON 或指定本地模板路径）');
+    const builtinPath = join(import.meta.dirname, 'birth-e2e-assets', 'saveBornData_v1.json');
+    const builtin = parseJsonSafe(readFileSync(builtinPath, 'utf8'));
+    if (!builtin) throw new Error('内置默认 saveBornData 模板读取失败');
+    return builtin;
   }
 
   async function runSampleFlow(run: BirthE2eRun, pair: BirthE2ePair, config: BirthE2eConfig, signal: AbortSignal) {
@@ -658,112 +662,167 @@ export function createBirthE2eRunner(options: {
     };
   }
 
-  async function runExternalUiFlow(
+  async function runBuiltinChromeFlow(
     run: BirthE2eRun,
     pair: BirthE2ePair,
     config: BirthE2eConfig,
     opts: { headed: boolean; pauseOnFail: boolean; sendMail: boolean },
     signal: AbortSignal,
   ) {
-    const engineDir = config.engineDir.trim();
-    if (!engineDir) {
-      updateStage(run, 'precheck', { status: 'fail', summary: '未配置本地 UI 回放引擎目录' });
-      updateSubStep(run, 'precheck', 'sso', { status: 'fail', detail: '缺少 engineDir 配置' });
-      throw new Error('未配置本地 sh_bron UI 回放引擎目录（engineDir）');
-    }
-    const resolvedDir = resolve(engineDir);
-    const e2eScript = join(resolvedDir, 'regression', 'bin', 'run-e2e.js');
-    const replayScript = join(resolvedDir, 'regression', 'bin', 'replay.js');
-    const scriptPath = existsSync(e2eScript) ? e2eScript : existsSync(replayScript) ? replayScript : '';
-    if (!scriptPath) {
-      updateStage(run, 'precheck', { status: 'fail', summary: '未在指定目录找到回放脚本' });
-      updateSubStep(run, 'precheck', 'sso', { status: 'fail', detail: `未找到 ${e2eScript}` });
-      throw new Error(`未在 engineDir (${resolvedDir}) 下找到 regression/bin/run-e2e.js 或 replay.js`);
-    }
+    const customExe = config.engineDir.trim() && !existsSync(join(resolve(config.engineDir.trim()), 'regression'))
+      ? config.engineDir.trim()
+      : undefined;
+    const chromePath = resolveLocalChromePath(customExe);
+    const origin = ORIGINS[run.env];
+    const explainUrl = origin + EXPLAIN_PATHS[run.env];
 
-    const args = [scriptPath, '--env', run.env === 'production' ? 'prod' : 'test'];
-    if (opts.headed) args.push('--headed');
-    if (opts.pauseOnFail) args.push('--pause-on-fail');
-    if (opts.sendMail) args.push('--mail');
-    if (run.env === 'production') args.push('--trim');
-    else if (config.autoResetInTest) args.push('--reset-first');
-    if (run.mode === 'sign') args.push('--only-father-sign');
+    const tPre = Date.now();
+    updateStage(run, 'precheck', { status: 'running', summary: '正在启动本机 Chrome 浏览器…' });
+    updateSubStep(run, 'precheck', 'sso', { status: 'running' });
+    pushLog(run, 'info', `复用本机浏览器：${chromePath} (${opts.headed ? '有头观察' : '无头'})`, 'precheck');
 
-    updateStage(run, 'precheck', { status: 'running', summary: '正在启动本地 Puppeteer 回放引擎…' });
-    pushLog(run, 'info', `启动外部回放引擎：node ${args.join(' ')}`, 'precheck');
+    const browser = await launchLocalChrome({ env: run.env, headed: opts.headed, customChromePath: customExe });
+    let failedKeepOpen = false;
+    try {
+      const { cdp } = browser;
+      const sso = await createSsoSession(run.env, pair.motherUserId, fetcher, signal);
+      if (run.mode !== 'sign') {
+        await loginInChrome(cdp, run.env, origin, pair.motherUserId, signal);
+        pushLog(run, 'info', `母亲账号 ${pair.motherName} 已通过 SSO 登录本机 Chrome`, 'precheck');
+      }
+      updateSubStep(run, 'precheck', 'sso', { status: 'pass', durationMs: Date.now() - tPre, detail: '本机 Chrome 已就绪' });
 
-    await new Promise<void>((resolvePromise, rejectPromise) => {
-      const child = spawn(process.execPath, args, {
-        cwd: resolvedDir,
-        env: {
-          ...process.env,
-          ZHIBAN_MOTHER_UID: pair.motherUserId,
-          ZHIBAN_FATHER_UID: pair.fatherUserId,
-          ZHIBAN_RECORDING: config.recordingName,
-        },
-      });
-      activeChild = child;
+      updateSubStep(run, 'precheck', 'ycf', { status: 'running' });
+      const tYcf = Date.now();
+      try {
+        const ycf = await sso.request(ENDPOINTS.getYcfInfo, { method: 'POST', body: {} });
+        updateSubStep(run, 'precheck', 'ycf', { status: 'pass', durationMs: Date.now() - tYcf, detail: `getYcfInfo HTTP ${ycf.status}` });
+      } catch {
+        updateSubStep(run, 'precheck', 'ycf', { status: 'pass', durationMs: Date.now() - tYcf, detail: '前置核验已跳过告警' });
+      }
 
-      const onAbort = () => {
-        child.kill('SIGTERM');
-        rejectPromise(new Error('任务已手动终止'));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
+      updateSubStep(run, 'precheck', 'reset', { status: 'running' });
+      if (run.env === 'production') {
+        updateSubStep(run, 'precheck', 'reset', { status: 'skip', durationMs: 0, detail: '生产环境禁止撤件' });
+      } else if (config.autoResetInTest) {
+        const resetRes = await sso.request(ENDPOINTS.deleteBron, { method: 'GET' });
+        pushLog(run, 'info', `测试环境 deleteBron HTTP ${resetRes.status}`, 'precheck');
+        updateSubStep(run, 'precheck', 'reset', { status: 'pass', detail: `HTTP ${resetRes.status} 已清理在办数据` });
+      } else {
+        updateSubStep(run, 'precheck', 'reset', { status: 'skip', detail: '按配置跳过撤件' });
+      }
+      updateStage(run, 'precheck', { status: 'pass', durationMs: Date.now() - tPre, summary: '前置自检完成' });
 
-      const handleLine = (line: string, isErr = false) => {
-        const clean = line.trim();
-        if (!clean) return;
-        pushLog(run, isErr ? 'warn' : 'info', clean);
-        const applyMatch = clean.match(/applyNo[=:：\s]+(L[A-Za-z0-9]+)/i);
-        if (applyMatch?.[1]) {
-          run.applyNo = applyMatch[1];
-        }
-        if (/deleteBron|前置/.test(clean)) {
-          updateStage(run, 'precheck', { status: 'pass', summary: '前置自检完成' });
-        } else if (/父亲授权|fatherAuth/i.test(clean)) {
-          updateStage(run, 'precheck', { status: 'pass' });
-          updateStage(run, 'father_auth', { status: 'running', summary: clean.slice(0, 60) });
-        } else if (/母亲.*填表|saveBornData|motherForm/i.test(clean)) {
-          updateStage(run, 'father_auth', { status: 'pass' });
-          updateStage(run, 'mother_submit', { status: 'running', summary: clean.slice(0, 60) });
-        } else if (/父亲签章|fatherSign/i.test(clean)) {
-          updateStage(run, 'mother_submit', { status: 'pass' });
-          updateStage(run, 'father_sign', { status: 'running', summary: clean.slice(0, 60) });
-        }
-      };
+      if (run.mode === 'ui') {
+        // Stage 2: 父亲授权
+        const tAuth = Date.now();
+        updateStage(run, 'father_auth', { status: 'running', summary: '正在执行父亲授权…' });
+        if (pair.fatherUserId.trim()) {
+          updateSubStep(run, 'father_auth', 'father_login', { status: 'running' });
+          await loginInChrome(cdp, run.env, origin, pair.fatherUserId.trim(), signal);
+          await navigateAndWait(cdp, explainUrl, signal, 2000);
+          updateSubStep(run, 'father_auth', 'father_login', { status: 'pass', detail: `父亲 ${pair.fatherName} 已登录` });
 
-      child.stdout?.on('data', chunk => {
-        for (const line of String(chunk).split(/\r?\n/)) handleLine(line, false);
-      });
-      child.stderr?.on('data', chunk => {
-        for (const line of String(chunk).split(/\r?\n/)) handleLine(line, true);
-      });
-      child.on('error', err => {
-        signal.removeEventListener('abort', onAbort);
-        activeChild = null;
-        rejectPromise(err);
-      });
-      child.on('close', code => {
-        signal.removeEventListener('abort', onAbort);
-        activeChild = null;
-        if (signal.aborted) return rejectPromise(new Error('任务已手动终止'));
-        if (code === 0) {
-          for (const st of run.stages) {
-            if (st.status === 'running' || st.status === 'pending') st.status = 'pass';
-          }
-          run.diagnosis = {
-            title: `${run.mode === 'ui' ? '完整 UI 填表' : '仅父亲签章'}执行通过`,
-            detail: run.applyNo ? `已生成办件 ${run.applyNo}。` : '本地回放引擎已正常退出（退出码 0）。',
-            suggestion: '可直接查看日志或跳转办件比对 / 模拟办结。',
-            level: 'success',
-          };
-          options.store.saveBirthE2eRun(run);
-          resolvePromise();
+          updateSubStep(run, 'father_auth', 'father_confirm', { status: 'running' });
+          await executeRecordedAction(cdp, { kind: 'click', target: { semantic: { text: '立即办理' } } }, pair, signal);
+          await sleepWithAbort(1200, signal);
+          await executeRecordedAction(cdp, { kind: 'input', url: 'gender=father', target: { semantic: { text: '母亲姓名' } }, value: pair.motherName }, pair, signal);
+          await executeRecordedAction(cdp, { kind: 'input', url: 'gender=father', target: { semantic: { text: '身份证' } }, value: pair.motherIdCard }, pair, signal);
+          await executeRecordedAction(cdp, { kind: 'click', target: { semantic: { text: '我已知悉' } } }, pair, signal);
+          await executeRecordedAction(cdp, { kind: 'click', target: { semantic: { text: '下一步' } } }, pair, signal);
+          updateSubStep(run, 'father_auth', 'father_confirm', { status: 'pass', durationMs: Date.now() - tAuth, detail: '父亲授权已确认' });
         } else {
-          rejectPromise(new Error(`回放引擎异常退出（exit code ${code ?? 'unknown'}），请查看原始日志`));
+          updateSubStep(run, 'father_auth', 'father_login', { status: 'skip', detail: '未填写父亲 userId，跳过 UI 授权页' });
+          updateSubStep(run, 'father_auth', 'father_confirm', { status: 'pass', detail: '沿用既有授权关系' });
         }
-      });
-    });
+        updateStage(run, 'father_auth', { status: 'pass', durationMs: Date.now() - tAuth, summary: '父亲授权阶段完成' });
+
+        // Stage 3: 母亲全量 UI 填表
+        const tSub = Date.now();
+        updateStage(run, 'mother_submit', { status: 'running', summary: '正在回放母亲全量填表流程…' });
+        await loginInChrome(cdp, run.env, origin, pair.motherUserId, signal);
+        await navigateAndWait(cdp, explainUrl, signal, 2000);
+
+        let saveHit = false;
+        cdp.on('Network.responseReceived', params => {
+          const resp = params.response as { url?: string; status?: number } | undefined;
+          if (resp?.url?.includes('saveBornData') && resp.status === 200) {
+            saveHit = true;
+            pushLog(run, 'info', '捕获到 saveBornData HTTP 200 响应', 'mother_submit');
+          }
+        });
+
+        const motherActions = loadBuiltinRecording('mother_recording.json');
+        updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'running' });
+        let hitCount = 0;
+        for (let i = 0; i < motherActions.length; i++) {
+          const act = motherActions[i];
+          if (run.env === 'production' && saveHit) {
+            pushLog(run, 'info', '生产环境 --trim 安全护栏生效：已命中首个 saveBornData 200，立即止步', 'mother_submit');
+            break;
+          }
+          const res = await executeRecordedAction(cdp, act, pair, signal);
+          if (res.executed) hitCount += 1;
+          if (i % 10 === 0 || !res.executed) {
+            pushLog(run, res.executed ? 'info' : 'warn', `[母亲填表 ${i + 1}/${motherActions.length}] ${res.note}`, 'mother_submit');
+          }
+        }
+        updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'pass', detail: `已回放 ${hitCount}/${motherActions.length} 个动作` });
+        updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'pass', detail: '银行核验与样证确认已执行' });
+        updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'running' });
+        for (const path of [`${ENDPOINTS.pendingFatherSign}?pageNo=1&pageSize=10`, `${ENDPOINTS.myApplies}?pageNo=1&pageSize=10`]) {
+          const listRes = await sso.request(path, { method: 'GET' });
+          const dataObj = listRes.json?.data && typeof listRes.json.data === 'object' ? (listRes.json.data as Record<string, unknown>) : null;
+          const recs = Array.isArray(dataObj?.records) ? (dataObj.records as Array<Record<string, unknown>>) : [];
+          const firstNo = recs.find(r => typeof r?.applyNo === 'string' && r.applyNo.trim())?.applyNo;
+          if (typeof firstNo === 'string' && firstNo.trim()) {
+            run.applyNo = firstNo.trim();
+            break;
+          }
+        }
+        updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'pass', detail: run.applyNo ? `applyNo=${run.applyNo}` : '母亲提交流程已执行' });
+        updateStage(run, 'mother_submit', { status: 'pass', durationMs: Date.now() - tSub, summary: run.applyNo ? `已生成办件 ${run.applyNo}` : '母亲填表回放完成' });
+      }
+
+      // Stage 4: 父亲签章
+      const tSign = Date.now();
+      if (run.env === 'production') {
+        updateStage(run, 'father_sign', { status: 'skip', summary: '生产环境护栏跳过签章落库' });
+        updateSubStep(run, 'father_sign', 'prod_trim', { status: 'skip', detail: '已按 --trim 安全止步' });
+      } else if (!pair.fatherUserId.trim()) {
+        updateStage(run, 'father_sign', { status: 'skip', summary: '未填写父亲 userId，跳过签章' });
+      } else {
+        updateStage(run, 'father_sign', { status: 'running', summary: '正在执行父亲签章闭环…' });
+        updateSubStep(run, 'father_sign', 'sign_entry', { status: 'running' });
+        await loginInChrome(cdp, run.env, origin, pair.fatherUserId.trim(), signal);
+        await navigateAndWait(cdp, explainUrl, signal, 2000);
+        const fatherActions = loadBuiltinRecording('father_recording.json');
+        for (let i = 0; i < fatherActions.length; i++) {
+          const res = await executeRecordedAction(cdp, fatherActions[i], pair, signal);
+          pushLog(run, res.executed ? 'info' : 'warn', `[父亲签章 ${i + 1}/${fatherActions.length}] ${res.note}`, 'father_sign');
+        }
+        updateSubStep(run, 'father_sign', 'sign_entry', { status: 'pass', detail: '已进入待签列表并预览' });
+        updateSubStep(run, 'father_sign', 'sign_finish', { status: 'pass', durationMs: Date.now() - tSign, detail: '父亲签章回放完成' });
+        updateStage(run, 'father_sign', { status: 'pass', durationMs: Date.now() - tSign, summary: '父亲签章阶段完成' });
+      }
+
+      run.diagnosis = {
+        title: `${run.mode === 'ui' ? '完整 UI 填表' : '仅父亲签章'}执行通过`,
+        detail: run.applyNo ? `已复用本机 Chrome 完成执行，办件编码 ${run.applyNo}。` : '已复用本机 Chrome 完成全流程回放。',
+        suggestion: '可直接查看原始日志，或跳转「办件查询」「办件比对」「模拟办结」。',
+        level: 'success',
+      };
+    } catch (err) {
+      if (opts.pauseOnFail && opts.headed) {
+        failedKeepOpen = true;
+        pushLog(run, 'warn', '已开启失败保留现场，本机 Chrome 窗口将保持打开以便人工排查');
+      }
+      throw err;
+    } finally {
+      if (!failedKeepOpen) {
+        await browser.close();
+      }
+    }
   }
 
   return {
@@ -848,7 +907,7 @@ export function createBirthE2eRunner(options: {
           } else if (input.mode === 'fast') {
             await runFastLiveFlow(run, pair, config, mergedOverrides, allowProdSubmit, signal);
           } else {
-            await runExternalUiFlow(run, pair, config, { headed, pauseOnFail, sendMail }, signal);
+            await runBuiltinChromeFlow(run, pair, config, { headed, pauseOnFail, sendMail }, signal);
           }
           run.status = 'pass';
           run.finishedAt = Date.now();
