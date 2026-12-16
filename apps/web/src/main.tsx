@@ -16,6 +16,7 @@ import {
   KeyOutlined,
   LinkOutlined,
   LockOutlined,
+  ExperimentOutlined,
   ReadOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
@@ -35,6 +36,7 @@ import { HukouPage } from './hukou.tsx';
 import { PersonBasicPage, MarriagePage, DeliveryPage } from './birth.tsx';
 import { BirthComparePage } from './birth-compare.tsx';
 import { BirthCompletePage } from './birth-complete.tsx';
+import { BirthE2ePage } from './birth-e2e.tsx';
 import { LoginHelperPage, LoginAccountsPage, LoginUrlsPage } from './login-helper.tsx';
 import { CryptoPage } from './crypto.tsx';
 import { WandaTesterPage } from './wanda-tester.tsx';
@@ -72,6 +74,7 @@ const navigation = [
       { key: 'delivery', icon: <ReadOutlined />, label: '分娩信息' },
       { key: 'birth-compare', icon: <DiffOutlined />, label: '办件比对' },
       { key: 'birth-complete', icon: <CheckCircleOutlined />, label: '模拟办结' },
+      { key: 'birth-e2e', icon: <ExperimentOutlined />, label: '全流程测试' },
     ],
   },
   {
@@ -116,6 +119,7 @@ const parentModuleOf: Record<string, string> = {
   delivery: 'mod-birth',
   'birth-compare': 'mod-birth',
   'birth-complete': 'mod-birth',
+  'birth-e2e': 'mod-birth',
   'login-helper': 'mod-login',
   'login-accounts': 'mod-login',
   'login-urls': 'mod-login',
@@ -138,6 +142,7 @@ const titles: Record<string, [string, string]> = {
   delivery: ['出生一件事', '分娩信息'],
   'birth-compare': ['出生一件事', '办件比对'],
   'birth-complete': ['出生一件事', '模拟办结'],
+  'birth-e2e': ['出生一件事', '全流程测试'],
   'login-helper': ['登录助手', '快捷登录'],
   'login-accounts': ['登录助手', '账号管理'],
   'login-urls': ['登录助手', '地址管理'],
@@ -246,6 +251,8 @@ function Workbench() {
             <BirthComparePage accounts={bootstrap.loginAccounts} />
           ) : active === 'birth-complete' ? (
             <BirthCompletePage accounts={bootstrap.loginAccounts} />
+          ) : active === 'birth-e2e' ? (
+            <BirthE2ePage accounts={bootstrap.loginAccounts} onNavigate={key => { location.hash = key; setActive(key); }} />
           ) : active === 'login-helper' ? (
             <LoginHelperPage accounts={bootstrap.loginAccounts} urls={bootstrap.loginUrls ?? []} />
           ) : active === 'login-accounts' ? (

@@ -3,13 +3,35 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { AiCompareLevel, BirthCompareCaseResult, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind, WandaCreds, WandaEnvCreds, WandaKvItem, WandaPresetInput, WandaPresetItem } from '@zhiban/contracts';
+import type { AiCompareLevel, BirthCompareCaseResult, BirthE2eConfig, BirthE2ePair, BirthE2ePairInput, BirthE2eRun, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind, WandaCreds, WandaEnvCreds, WandaKvItem, WandaPresetInput, WandaPresetItem } from '@zhiban/contracts';
+
+export const DEFAULT_BIRTH_E2E_CONFIG: BirthE2eConfig = {
+  engineDir: '',
+  recordingName: 'mother_apply_v1',
+  headed: false,
+  pauseOnFail: false,
+  sendMail: false,
+  autoResetInTest: true,
+  allowProdSubmit: false,
+  templatePath: '',
+  templateJson: '',
+  overrides: {
+    babyName: '',
+    syfs: '',
+    bankName: '',
+    bankCardNo: '',
+    receiverName: '',
+    receiverPhone: '',
+    receiverAddress: '',
+    gjbmPrefix: '',
+  },
+};
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS wanda_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, custom_url TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT 'POST', appid TEXT NOT NULL DEFAULT '', apiname TEXT NOT NULL DEFAULT '', appkey TEXT NOT NULL DEFAULT '', body_type TEXT NOT NULL DEFAULT 'json', body_json TEXT NOT NULL DEFAULT '', query_params TEXT NOT NULL DEFAULT '[]', form_params TEXT NOT NULL DEFAULT '[]', headers TEXT NOT NULL DEFAULT '[]', env_creds TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS wanda_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, custom_url TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT 'POST', appid TEXT NOT NULL DEFAULT '', apiname TEXT NOT NULL DEFAULT '', appkey TEXT NOT NULL DEFAULT '', body_type TEXT NOT NULL DEFAULT 'json', body_json TEXT NOT NULL DEFAULT '', query_params TEXT NOT NULL DEFAULT '[]', form_params TEXT NOT NULL DEFAULT '[]', headers TEXT NOT NULL DEFAULT '[]', env_creds TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_e2e_pairs (id TEXT PRIMARY KEY, name TEXT NOT NULL, region_tag TEXT NOT NULL DEFAULT '', mother_name TEXT NOT NULL, mother_user_id TEXT NOT NULL, mother_id_card TEXT NOT NULL DEFAULT '', mother_phone TEXT NOT NULL DEFAULT '', father_name TEXT NOT NULL, father_user_id TEXT NOT NULL DEFAULT '', father_id_card TEXT NOT NULL DEFAULT '', father_phone TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_e2e_runs (id TEXT PRIMARY KEY, env TEXT NOT NULL, mode TEXT NOT NULL, pair_id TEXT NOT NULL, status TEXT NOT NULL, apply_no TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, finished_at INTEGER, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -312,6 +334,111 @@ export function createStore(path: string) {
     removeWandaPreset(id: string) {
       if (!db.prepare('DELETE FROM wanda_presets WHERE id=?').run(id).changes) {
         throw new AppError('NOT_FOUND', '该接口配置已被删除', 404);
+      }
+    },
+    listBirthE2ePairs(): BirthE2ePair[] {
+      return db
+        .prepare(
+          'SELECT id, name, region_tag AS regionTag, mother_name AS motherName, mother_user_id AS motherUserId, mother_id_card AS motherIdCard, mother_phone AS motherPhone, father_name AS fatherName, father_user_id AS fatherUserId, father_id_card AS fatherIdCard, father_phone AS fatherPhone, updated_at AS updatedAt FROM birth_e2e_pairs ORDER BY updated_at DESC, rowid DESC',
+        )
+        .all() as BirthE2ePair[];
+    },
+    getBirthE2ePair(id: string): BirthE2ePair | null {
+      const row = db
+        .prepare(
+          'SELECT id, name, region_tag AS regionTag, mother_name AS motherName, mother_user_id AS motherUserId, mother_id_card AS motherIdCard, mother_phone AS motherPhone, father_name AS fatherName, father_user_id AS fatherUserId, father_id_card AS fatherIdCard, father_phone AS fatherPhone, updated_at AS updatedAt FROM birth_e2e_pairs WHERE id=?',
+        )
+        .get(id) as BirthE2ePair | undefined;
+      return row ?? null;
+    },
+    saveBirthE2ePair(input: BirthE2ePairInput, id: string = randomUUID()): BirthE2ePair {
+      const updatedAt = Date.now();
+      db.prepare(
+        'INSERT INTO birth_e2e_pairs (id, name, region_tag, mother_name, mother_user_id, mother_id_card, mother_phone, father_name, father_user_id, father_id_card, father_phone, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, region_tag=excluded.region_tag, mother_name=excluded.mother_name, mother_user_id=excluded.mother_user_id, mother_id_card=excluded.mother_id_card, mother_phone=excluded.mother_phone, father_name=excluded.father_name, father_user_id=excluded.father_user_id, father_id_card=excluded.father_id_card, father_phone=excluded.father_phone, updated_at=excluded.updated_at',
+      ).run(
+        id,
+        input.name,
+        input.regionTag,
+        input.motherName,
+        input.motherUserId,
+        input.motherIdCard,
+        input.motherPhone,
+        input.fatherName,
+        input.fatherUserId,
+        input.fatherIdCard,
+        input.fatherPhone,
+        updatedAt,
+      );
+      return { ...input, id, updatedAt };
+    },
+    removeBirthE2ePair(id: string) {
+      if (!db.prepare('DELETE FROM birth_e2e_pairs WHERE id=?').run(id).changes) {
+        throw new AppError('NOT_FOUND', '该测试账号对已被删除', 404);
+      }
+    },
+    getBirthE2eConfig(): BirthE2eConfig {
+      const row = db.prepare("SELECT value FROM meta WHERE key='birth_e2e_config'").get() as { value: string } | undefined;
+      if (!row?.value) return structuredClone(DEFAULT_BIRTH_E2E_CONFIG);
+      try {
+        const parsed = JSON.parse(row.value) as Partial<BirthE2eConfig>;
+        return {
+          ...DEFAULT_BIRTH_E2E_CONFIG,
+          ...parsed,
+          overrides: {
+            ...DEFAULT_BIRTH_E2E_CONFIG.overrides,
+            ...(parsed.overrides || {}),
+          },
+        };
+      } catch {
+        return structuredClone(DEFAULT_BIRTH_E2E_CONFIG);
+      }
+    },
+    saveBirthE2eConfig(config: BirthE2eConfig): BirthE2eConfig {
+      const merged: BirthE2eConfig = {
+        ...DEFAULT_BIRTH_E2E_CONFIG,
+        ...config,
+        overrides: {
+          ...DEFAULT_BIRTH_E2E_CONFIG.overrides,
+          ...(config.overrides || {}),
+        },
+      };
+      db.prepare("INSERT INTO meta (key,value) VALUES ('birth_e2e_config',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(merged));
+      return merged;
+    },
+    listBirthE2eRuns(limit = 50): BirthE2eRun[] {
+      const rows = db
+        .prepare('SELECT id, payload FROM birth_e2e_runs ORDER BY started_at DESC, rowid DESC LIMIT ?')
+        .all(limit) as Array<{ id: string; payload: string }>;
+      const items: BirthE2eRun[] = [];
+      for (const row of rows) {
+        try {
+          items.push(JSON.parse(row.payload) as BirthE2eRun);
+        } catch {
+          db.prepare('DELETE FROM birth_e2e_runs WHERE id=?').run(row.id);
+        }
+      }
+      return items;
+    },
+    getBirthE2eRun(id: string): BirthE2eRun | null {
+      const row = db.prepare('SELECT payload FROM birth_e2e_runs WHERE id=?').get(id) as { payload: string } | undefined;
+      if (!row) return null;
+      try {
+        return JSON.parse(row.payload) as BirthE2eRun;
+      } catch {
+        db.prepare('DELETE FROM birth_e2e_runs WHERE id=?').run(id);
+        return null;
+      }
+    },
+    saveBirthE2eRun(run: BirthE2eRun): BirthE2eRun {
+      db.prepare(
+        'INSERT INTO birth_e2e_runs (id, env, mode, pair_id, status, apply_no, started_at, finished_at, payload) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, apply_no=excluded.apply_no, finished_at=excluded.finished_at, payload=excluded.payload',
+      ).run(run.id, run.env, run.mode, run.pairId, run.status, run.applyNo || '', run.startedAt, run.finishedAt ?? null, JSON.stringify(run));
+      db.prepare('DELETE FROM birth_e2e_runs WHERE id NOT IN (SELECT id FROM birth_e2e_runs ORDER BY started_at DESC, rowid DESC LIMIT 50)').run();
+      return run;
+    },
+    removeBirthE2eRun(id: string) {
+      if (!db.prepare('DELETE FROM birth_e2e_runs WHERE id=?').run(id).changes) {
+        throw new AppError('NOT_FOUND', '该测试记录已被删除', 404);
       }
     },
     close() { db.close(); },

@@ -409,4 +409,136 @@ export type ConnectionInput = {
   enterpriseHolderType?: string;
   allCategories?: 'omit' | 'empty' | null;
 };
+export const birthE2eMode = z.enum(['fast', 'ui', 'sign']);
+export const birthE2eStatus = z.enum(['running', 'pass', 'fail', 'aborted']);
+export const birthE2eStepStatus = z.enum(['pending', 'running', 'pass', 'fail', 'skip']);
+export const birthE2eOverridesInput = z.object({
+  babyName: z.string().trim().max(60).default(''),
+  syfs: z.string().trim().max(40).default(''),
+  bankName: z.string().trim().max(120).default(''),
+  bankCardNo: z.string().trim().max(64).default(''),
+  receiverName: z.string().trim().max(60).default(''),
+  receiverPhone: z.string().trim().max(32).default(''),
+  receiverAddress: z.string().trim().max(240).default(''),
+  gjbmPrefix: z.string().trim().max(40).default(''),
+});
+export const birthE2ePairInput = z.object({
+  name: z.string().trim().min(1, '请填写账号对名称').max(80),
+  regionTag: z.string().trim().max(60).default(''),
+  motherName: z.string().trim().min(1, '请填写母亲姓名').max(60),
+  motherUserId: z.string().trim().min(1, '请填写母亲 userId').max(120),
+  motherIdCard: z.string().trim().max(40).default(''),
+  motherPhone: z.string().trim().max(32).default(''),
+  fatherName: z.string().trim().min(1, '请填写父亲姓名').max(60),
+  fatherUserId: z.string().trim().max(120).default(''),
+  fatherIdCard: z.string().trim().max(40).default(''),
+  fatherPhone: z.string().trim().max(32).default(''),
+});
+export const birthE2eConfigInput = z.object({
+  engineDir: z.string().trim().max(500).default(''),
+  recordingName: z.string().trim().max(120).default('mother_apply_v1'),
+  headed: z.boolean().default(false),
+  pauseOnFail: z.boolean().default(false),
+  sendMail: z.boolean().default(false),
+  autoResetInTest: z.boolean().default(true),
+  allowProdSubmit: z.boolean().default(false),
+  templatePath: z.string().trim().max(500).default(''),
+  templateJson: z.string().max(1_500_000).default(''),
+  overrides: birthE2eOverridesInput.default({
+    babyName: '',
+    syfs: '',
+    bankName: '',
+    bankCardNo: '',
+    receiverName: '',
+    receiverPhone: '',
+    receiverAddress: '',
+    gjbmPrefix: '',
+  }),
+});
+export const birthE2eStartInput = z.object({
+  env: loginEnv,
+  mode: birthE2eMode,
+  pairId: z.string().trim().min(1, '请选择测试账号对').max(120),
+  headed: z.boolean().optional(),
+  pauseOnFail: z.boolean().optional(),
+  sendMail: z.boolean().optional(),
+  allowProdSubmit: z.boolean().optional(),
+  overrides: birthE2eOverridesInput.partial().optional(),
+});
+export const birthE2eResetInput = z.object({
+  env: loginEnv,
+  pairId: z.string().trim().max(120).optional(),
+  userId: z.string().trim().max(120).optional(),
+});
+export type BirthE2eMode = z.infer<typeof birthE2eMode>;
+export type BirthE2eStatus = z.infer<typeof birthE2eStatus>;
+export type BirthE2eStepStatus = z.infer<typeof birthE2eStepStatus>;
+export type BirthE2eOverrides = z.infer<typeof birthE2eOverridesInput>;
+export type BirthE2ePairInput = z.infer<typeof birthE2ePairInput>;
+export type BirthE2ePair = BirthE2ePairInput & { id: string; updatedAt: number };
+export type BirthE2eConfigInput = z.infer<typeof birthE2eConfigInput>;
+export type BirthE2eConfig = BirthE2eConfigInput;
+export type BirthE2eStartInput = z.infer<typeof birthE2eStartInput>;
+export type BirthE2eResetInput = z.infer<typeof birthE2eResetInput>;
+export type BirthE2eSubStep = {
+  id: string;
+  title: string;
+  status: BirthE2eStepStatus;
+  detail?: string;
+  durationMs?: number;
+  endpoint?: string;
+};
+export type BirthE2eStage = {
+  key: 'precheck' | 'father_auth' | 'mother_submit' | 'father_sign';
+  title: string;
+  status: BirthE2eStepStatus;
+  summary?: string;
+  durationMs?: number;
+  steps: BirthE2eSubStep[];
+};
+export type BirthE2eLogEntry = {
+  ts: number;
+  level: 'info' | 'warn' | 'error';
+  stage?: string;
+  message: string;
+};
+export type BirthE2eDiagnosis = {
+  title: string;
+  detail: string;
+  suggestion: string;
+  level: 'info' | 'success' | 'warning' | 'error';
+};
+export type BirthE2eRun = {
+  id: string;
+  env: LoginEnv;
+  mode: BirthE2eMode;
+  pairId: string;
+  pairName: string;
+  motherName: string;
+  motherUserId: string;
+  fatherName: string;
+  status: BirthE2eStatus;
+  applyNo: string;
+  gjbm: string;
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
+  failSummary: string;
+  diagnosis?: BirthE2eDiagnosis;
+  stages: BirthE2eStage[];
+  logs: BirthE2eLogEntry[];
+};
+export type BirthE2eBootstrap = {
+  pairs: BirthE2ePair[];
+  config: BirthE2eConfig;
+  runs: BirthE2eRun[];
+  activeRunId: string | null;
+};
+export type BirthE2eResetResult = {
+  env: LoginEnv;
+  userId: string;
+  httpStatus: number;
+  ok: boolean;
+  message: string;
+};
 export { buildShapePair, extractValueShape, prefilterDiffField, type ValueShape } from './diff-rules.ts';

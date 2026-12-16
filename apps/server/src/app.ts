@@ -2,10 +2,11 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareAppliesInput, birthCompareFetchInput, birthMockCompleteInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, wandaPresetInput, wandaInvokeInput, codeInput } from '@zhiban/contracts';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareAppliesInput, birthCompareFetchInput, birthMockCompleteInput, birthE2ePairInput, birthE2eConfigInput, birthE2eStartInput, birthE2eResetInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, wandaPresetInput, wandaInvokeInput, codeInput } from '@zhiban/contracts';
 import { encryptText, decryptText, smartDecryptText, DEFAULT_SM4_IV } from './crypto-engine.ts';
 import { listSkills, resolveSceneSkills, createSkill, saveSkill, removeSkill, testAiModel, analyzeFullCaseDiff } from './ai.ts';
 import { invokeWandaGateway } from './wanda.ts';
+import { createBirthE2eRunner } from './birth-e2e.ts';
 import { AppError, publicError } from './errors.ts';
 import type { Service } from './service.ts';
 import type { createStore } from './store.ts';
@@ -15,8 +16,9 @@ import { resolve } from 'node:path';
 import { profileInputSchema, activeInputSchema, wandaGatewayInputSchema, gatewayFeatureInputSchema, gatewayFeatureEnvSwitchSchema } from './connections.ts';
 import type { ConnectionStore } from './connections.ts';
 type Store = ReturnType<typeof createStore>;
-export function createApp(options: { mode: 'sample' | 'live'; store: Store; service: Service; connections?: ConnectionStore }) {
+export function createApp(options: { mode: 'sample' | 'live'; store: Store; service: Service; connections?: ConnectionStore; birthE2eStepDelayMs?: number }) {
   const { mode, store, service, connections } = options;
+  const birthE2e = createBirthE2eRunner({ mode, store, stepDelayMs: options.birthE2eStepDelayMs });
   const app = new Hono();
   app.use('*', async (c, next) => {
     if (!['localhost', '127.0.0.1'].includes(new URL(c.req.url).hostname)) return c.json({ ok: false, error: { code: 'HOST', message: '仅允许本机访问' } }, 403);
@@ -29,10 +31,11 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.use('/api/crypto/*', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '输入文本超过 2MB 上限' } }, 413) }));
   app.use('/api/birth/compare-ai', bodyLimit({ maxSize: 512 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '比对字段数据过大' } }, 413) }));
   app.use('/api/wanda/*', bodyLimit({ maxSize: 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '请求参数过大' } }, 413) }));
+  app.use('/api/birth-e2e/config', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '模板配置超过 2MB 上限' } }, 413) }));
   app.use('/api/skills', bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '规则内容过大' } }, 413) }));
   app.use('/api/skills/*', bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '规则内容过大' } }, 413) }));
   app.use('/api/*', async (c, next) => {
-    if (c.req.path.startsWith('/api/crypto/') || c.req.path.startsWith('/api/wanda/') || c.req.path === '/api/birth/compare-ai' || c.req.path === '/api/skills' || c.req.path.startsWith('/api/skills/')) return next();
+    if (c.req.path.startsWith('/api/crypto/') || c.req.path.startsWith('/api/wanda/') || c.req.path === '/api/birth/compare-ai' || c.req.path === '/api/birth-e2e/config' || c.req.path === '/api/skills' || c.req.path.startsWith('/api/skills/')) return next();
     return bodyLimit({ maxSize: 32 * 1024, onError: ctx => ctx.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '提交内容过大' } }, 413) })(c, next);
   });
   app.onError((error, c) => {
@@ -227,6 +230,26 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.post('/api/cert-codes', async c => c.json(ok(store.save(await input(c.req, codeInput))), 201));
   app.put('/api/cert-codes/:id', async c => c.json(ok(store.update(c.req.param('id'), await input(c.req, codeInput)))));
   app.delete('/api/cert-codes/:id', c => { store.remove(c.req.param('id')); return c.json(ok(null)); });
+  app.get('/api/birth-e2e/bootstrap', c => c.json(ok({
+    pairs: store.listBirthE2ePairs(),
+    config: store.getBirthE2eConfig(),
+    runs: store.listBirthE2eRuns(),
+    activeRunId: birthE2e.getActiveRunId(),
+  })));
+  app.post('/api/birth-e2e/pairs', async c => c.json(ok(store.saveBirthE2ePair(await input(c.req, birthE2ePairInput))), 201));
+  app.put('/api/birth-e2e/pairs/:id', async c => c.json(ok(store.saveBirthE2ePair(await input(c.req, birthE2ePairInput), c.req.param('id')))));
+  app.delete('/api/birth-e2e/pairs/:id', c => { store.removeBirthE2ePair(c.req.param('id')); return c.json(ok(null)); });
+  app.post('/api/birth-e2e/config', async c => c.json(ok(store.saveBirthE2eConfig(await input(c.req, birthE2eConfigInput)))));
+  app.get('/api/birth-e2e/runs', c => c.json(ok(store.listBirthE2eRuns())));
+  app.get('/api/birth-e2e/runs/:id', c => {
+    const run = birthE2e.getRun(c.req.param('id'));
+    if (!run) throw new AppError('NOT_FOUND', '未找到该测试记录', 404);
+    return c.json(ok(run));
+  });
+  app.delete('/api/birth-e2e/runs/:id', c => { store.removeBirthE2eRun(c.req.param('id')); return c.json(ok(null)); });
+  app.post('/api/birth-e2e/start', async c => c.json(ok(birthE2e.start(await input(c.req, birthE2eStartInput))), 201));
+  app.post('/api/birth-e2e/stop', c => c.json(ok(birthE2e.stop())));
+  app.post('/api/birth-e2e/reset', async c => c.json(ok(await birthE2e.resetBron(await input(c.req, birthE2eResetInput)))));
   app.all('/api/*', c => c.json({ ok: false, error: { code: 'NOT_FOUND', message: '未找到该功能' } }, 404));
   app.use('/*', serveStatic({ root: resolve(root, 'apps/web/dist') }));
   app.notFound(c => c.text('请先执行 npm run build，再启动工作台。', 404));
