@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AimOutlined,
   ArrowLeftOutlined,
   CheckCircleFilled,
   CloseCircleFilled,
   CopyOutlined,
   DeleteOutlined,
+  DiffOutlined,
   EditOutlined,
+  EyeOutlined,
+  FileSearchOutlined,
   LoadingOutlined,
   MinusCircleOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RightOutlined,
   SafetyOutlined,
   SettingOutlined,
   StopOutlined,
@@ -45,6 +50,7 @@ import type {
   BirthE2eResetResult,
   BirthE2eRun,
   BirthE2eStage,
+  BirthE2eSubStep,
   BirthE2eStepStatus,
   LoginAccount,
   LoginEnv,
@@ -52,15 +58,17 @@ import type {
 import { api, errorMessage } from './api.ts';
 import { ErrorState, Section } from './components.tsx';
 
+type PageView = 'setup' | 'monitor' | 'finish';
+
 const MODE_LABELS: Record<BirthE2eMode, string> = {
+  ui: '全流程模拟',
   fast: '极速造件',
-  ui: '完整 UI 填表',
   sign: '仅父亲签章',
 };
 
 const MODE_COLORS: Record<BirthE2eMode, string> = {
-  fast: 'blue',
   ui: 'purple',
+  fast: 'blue',
   sign: 'cyan',
 };
 
@@ -111,6 +119,15 @@ function pickFocusStageKey(run: BirthE2eRun): BirthE2eStage['key'] {
   return lastDone?.key || run.stages[0]?.key || 'precheck';
 }
 
+function findFailedContext(run: BirthE2eRun): { stage: BirthE2eStage | null; step: BirthE2eSubStep | null } {
+  for (const stage of run.stages) {
+    const failedStep = stage.steps.find(s => s.status === 'fail');
+    if (failedStep) return { stage, step: failedStep };
+  }
+  const failedStage = run.stages.find(s => s.status === 'fail') || null;
+  return { stage: failedStage, step: null };
+}
+
 export function BirthE2ePage({
   accounts,
   onNavigate,
@@ -119,8 +136,9 @@ export function BirthE2ePage({
   onNavigate: (page: string) => void;
 }) {
   const { message } = AntApp.useApp();
+  const [view, setView] = useState<PageView>('setup');
   const [env, setEnv] = useState<LoginEnv>('test');
-  const [mode, setMode] = useState<BirthE2eMode>('fast');
+  const [mode, setMode] = useState<BirthE2eMode>('ui');
   const [pairs, setPairs] = useState<BirthE2ePair[]>([]);
   const [selectedPairId, setSelectedPairId] = useState<string>('');
   const [config, setConfig] = useState<BirthE2eConfig | null>(null);
@@ -130,6 +148,7 @@ export function BirthE2ePage({
   const [inspectedRun, setInspectedRun] = useState<BirthE2eRun | null>(null);
   const [selectedStageKey, setSelectedStageKey] = useState<BirthE2eStage['key']>('precheck');
   const [manualStagePinned, setManualStagePinned] = useState(false);
+  const [autoFollowNode, setAutoFollowNode] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState('');
@@ -145,6 +164,7 @@ export function BirthE2ePage({
   const [configForm] = Form.useForm<BirthE2eConfig>();
   const [pairForm] = Form.useForm<BirthE2ePairInput>();
   const pollTimer = useRef<number | null>(null);
+  const autoJumpToFinishRef = useRef<string | null>(null);
 
   async function loadBootstrap() {
     setError('');
@@ -162,6 +182,9 @@ export function BirthE2ePage({
           setInspectedRun(found);
           setSelectedStageKey(pickFocusStageKey(found));
           setManualStagePinned(false);
+          setAutoFollowNode(true);
+          autoJumpToFinishRef.current = found.id;
+          setView('monitor');
         }
       }
     } catch (err) {
@@ -199,6 +222,12 @@ export function BirthE2ePage({
         }
         if (latest.status !== 'running') {
           setActiveRunId(null);
+          if (autoJumpToFinishRef.current === latest.id) {
+            autoJumpToFinishRef.current = null;
+            setInspectedRunId(latest.id);
+            setInspectedRun(latest);
+            setView('finish');
+          }
         }
       } catch {
         // ignore transient poll errors
@@ -219,9 +248,18 @@ export function BirthE2ePage({
   useEffect(() => {
     if (!inspectedRun) return;
     if (!manualStagePinned || inspectedRun.status === 'fail') {
-      setSelectedStageKey(pickFocusStageKey(inspectedRun));
+      const nextKey = pickFocusStageKey(inspectedRun);
+      setSelectedStageKey(prev => {
+        if (prev !== nextKey) setAutoFollowNode(true);
+        return nextKey;
+      });
     }
-  }, [inspectedRun?.id, inspectedRun?.status, inspectedRun?.stages.map(s => `${s.key}:${s.status}`).join(','), manualStagePinned]);
+  }, [
+    inspectedRun?.id,
+    inspectedRun?.status,
+    inspectedRun?.stages.map(s => `${s.key}:${s.status}`).join(','),
+    manualStagePinned,
+  ]);
 
   const isRunning = Boolean(activeRunId);
   const selectedPair = useMemo(() => pairs.find(p => p.id === selectedPairId) || null, [pairs, selectedPairId]);
@@ -231,8 +269,12 @@ export function BirthE2ePage({
     return Object.values(config.overrides || {}).some(v => String(v || '').trim().length > 0);
   }, [config]);
 
-  async function handleStart() {
-    if (!selectedPairId) {
+  async function startRun(params?: { env: LoginEnv; mode: BirthE2eMode; pairId: string }) {
+    const targetEnv = params?.env ?? env;
+    const targetMode = params?.mode ?? mode;
+    const targetPairId = params?.pairId ?? selectedPairId;
+
+    if (!targetPairId) {
       message.warning('请先创建并选择一个测试账号对');
       setPairModalOpen(true);
       return;
@@ -241,9 +283,9 @@ export function BirthE2ePage({
     setError('');
     try {
       const run = await api<BirthE2eRun>('/birth-e2e/start', {
-        env,
-        mode,
-        pairId: selectedPairId,
+        env: targetEnv,
+        mode: targetMode,
+        pairId: targetPairId,
       });
       setRuns(old => [run, ...old.filter(r => r.id !== run.id)]);
       setActiveRunId(run.id);
@@ -251,6 +293,9 @@ export function BirthE2ePage({
       setInspectedRun(run);
       setSelectedStageKey(pickFocusStageKey(run));
       setManualStagePinned(false);
+      setAutoFollowNode(true);
+      autoJumpToFinishRef.current = run.id;
+      setView('monitor');
     } catch (err) {
       message.error(errorMessage(err));
     } finally {
@@ -270,18 +315,18 @@ export function BirthE2ePage({
     }
   }
 
-  async function handleManualReset() {
-    if (env === 'production') {
+  async function triggerReset(targetEnv: LoginEnv, targetPairId: string) {
+    if (targetEnv === 'production') {
       message.warning('生产环境已禁止调用撤件接口');
       return;
     }
-    if (!selectedPairId) {
+    if (!targetPairId) {
       message.warning('请先选择一个测试账号对');
       return;
     }
     setResetBusy(true);
     try {
-      const res = await api<BirthE2eResetResult>('/birth-e2e/reset', { env, pairId: selectedPairId });
+      const res = await api<BirthE2eResetResult>('/birth-e2e/reset', { env: targetEnv, pairId: targetPairId });
       if (res.ok) message.success(`撤件成功：${res.message}`);
       else message.info(`撤件返回 (HTTP ${res.httpStatus})：${res.message}`);
     } catch (err) {
@@ -291,11 +336,19 @@ export function BirthE2ePage({
     }
   }
 
-  async function openRunDetail(run: BirthE2eRun) {
+  async function openRunDetail(run: BirthE2eRun, preferredView?: PageView) {
     setInspectedRunId(run.id);
     setInspectedRun(run);
     setSelectedStageKey(pickFocusStageKey(run));
     setManualStagePinned(false);
+    setAutoFollowNode(true);
+    const nextView: PageView = preferredView ?? (run.status === 'running' ? 'monitor' : 'finish');
+    if (run.status === 'running') {
+      autoJumpToFinishRef.current = run.id;
+    } else {
+      autoJumpToFinishRef.current = null;
+    }
+    setView(nextView);
     try {
       const full = await api<BirthE2eRun>(`/birth-e2e/runs/${run.id}`);
       setInspectedRun(full);
@@ -312,6 +365,7 @@ export function BirthE2ePage({
       if (inspectedRunId === id) {
         setInspectedRunId(null);
         setInspectedRun(null);
+        setView('setup');
       }
       message.success('已删除该条测试记录');
     } catch (err) {
@@ -429,14 +483,6 @@ export function BirthE2ePage({
     void api(`/birth-e2e/runs/${inspectedRun.id}/interact`, { type: 'scroll', x, y, deltaY: Math.round(e.deltaY) }).catch(() => {});
   }
 
-  function handoffTo(target: 'cases' | 'birth-compare' | 'birth-complete', applyNo: string) {
-    if (applyNo) {
-      void navigator.clipboard?.writeText(applyNo);
-      message.info(`已复制办件编码 ${applyNo}，正在跳转`);
-    }
-    onNavigate(target);
-  }
-
   const focusedStage = useMemo(() => {
     if (!inspectedRun) return null;
     return inspectedRun.stages.find(s => s.key === selectedStageKey) || inspectedRun.stages[0] || null;
@@ -449,7 +495,6 @@ export function BirthE2ePage({
   }, [inspectedRun, focusedStage]);
 
   const vflowRef = useRef<HTMLDivElement | null>(null);
-  const lastAutoScrollKeyRef = useRef<string>('');
 
   const activeFocusStep = useMemo(() => {
     if (!focusedStage) return null;
@@ -460,334 +505,377 @@ export function BirthE2ePage({
     );
   }, [focusedStage]);
 
-  useEffect(() => {
-    if (!inspectedRun || !focusedStage || !activeFocusStep) return;
-    const key = `${inspectedRun.id}:${focusedStage.key}:${activeFocusStep.id}:${activeFocusStep.status}`;
-    if (lastAutoScrollKeyRef.current === key) return;
-    lastAutoScrollKeyRef.current = key;
+  function scrollActiveNodeToCenter(behavior: ScrollBehavior = 'smooth') {
     const container = vflowRef.current;
-    if (!container) return;
+    if (!container || !activeFocusStep) return;
     const target = container.querySelector<HTMLElement>(`[data-step-id="${activeFocusStep.id}"]`);
     if (!target) return;
-    const targetTop = target.offsetTop;
-    const desiredScrollTop = Math.max(0, targetTop - container.clientHeight * 0.42 + target.offsetHeight * 0.5);
-    container.scrollTo({ top: desiredScrollTop, behavior: 'smooth' });
-  }, [inspectedRun?.id, focusedStage?.key, activeFocusStep?.id, activeFocusStep?.status]);
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const currentOffset = targetRect.top - containerRect.top + container.scrollTop;
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    const desired = Math.max(
+      0,
+      Math.min(maxScroll, currentOffset - (container.clientHeight - targetRect.height) / 2),
+    );
+    container.scrollTo({ top: desired, behavior });
+  }
+
+  // Keep the active/failed node centered in the viewport whenever it changes
+  useEffect(() => {
+    if (view !== 'monitor' || !autoFollowNode || !inspectedRun || !focusedStage || !activeFocusStep) return;
+    const rafId = window.requestAnimationFrame(() => {
+      scrollActiveNodeToCenter('smooth');
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    view,
+    autoFollowNode,
+    inspectedRun?.id,
+    focusedStage?.key,
+    activeFocusStep?.id,
+    activeFocusStep?.status,
+  ]);
 
   const showPhonePreview = Boolean(inspectedRun && (inspectedRun.mode !== 'fast' || Boolean(inspectedRun.frameSeq)));
 
+  const failedCtx = useMemo(() => (inspectedRun ? findFailedContext(inspectedRun) : { stage: null, step: null }), [inspectedRun]);
+
+  function copyErrorSnapshot(run: BirthE2eRun, stage: BirthE2eStage | null, step: BirthE2eSubStep | null) {
+    copyText(
+      [
+        `阶段：${stage?.title || '—'}`,
+        `节点：${step?.title || '—'}`,
+        `页面：${run.currentPageTitle || '—'} (${run.currentPageId || '—'})`,
+        `错误：${step?.detail || run.failSummary || run.diagnosis?.detail || '—'}`,
+      ].join('\n'),
+      '错误现场',
+    );
+  }
+
   return (
     <>
-      <div className="page-title">
-        <div>
-          <h1>全流程测试</h1>
-        </div>
-        <Space size={8}>
-          <Segmented
-            className="env-segmented"
-            value={env}
-            disabled={isRunning}
-            onChange={value => setEnv(value as LoginEnv)}
-            options={[
-              { label: '测试环境', value: 'test' },
-              { label: '生产环境', value: 'production' },
-            ]}
-          />
-          <Tooltip title="高级配置与字段覆写">
-            <Button
-              icon={<SettingOutlined aria-hidden />}
-              aria-label="高级配置"
-              onClick={openConfigDrawer}
-            />
-          </Tooltip>
-        </Space>
-      </div>
-
       {error && <ErrorState message={error} retry={loadBootstrap} />}
 
-      {/* Layer 1: 极简发起栏 */}
-      <div className="e2e-launch-card">
-        <div className="e2e-launch-row">
-          <div className="e2e-field-pair">
-            <span className="e2e-field-label">测试账号对</span>
-            <Space.Compact style={{ width: '100%' }}>
-              <Select
-                style={{ flex: 1, minWidth: 220 }}
-                placeholder="请选择夫妻测试账号对"
-                value={selectedPairId || undefined}
-                disabled={isRunning}
-                onChange={setSelectedPairId}
-                notFoundContent="暂无账号对，请点击右侧「管理」添加"
-                options={pairs.map(p => ({
-                  value: p.id,
-                  label: (
-                    <span className="e2e-pair-option">
-                      <strong>{p.name}</strong>
-                      <span className="muted">
-                        母:{p.motherName} · 父:{p.fatherName}
-                      </span>
-                      {p.regionTag && <Tag style={{ marginInlineStart: 4 }}>{p.regionTag}</Tag>}
-                    </span>
-                  ),
-                }))}
-              />
-              <Button
-                icon={<TeamOutlined aria-hidden />}
-                disabled={isRunning}
-                onClick={() => {
-                  openNewPairForm();
-                  setPairModalOpen(true);
-                }}
-              >
-                管理
-              </Button>
-            </Space.Compact>
-          </div>
-
-          <div className="e2e-field-mode">
-            <span className="e2e-field-label">执行方式</span>
-            <Segmented
-              value={mode}
-              disabled={isRunning}
-              onChange={v => setMode(v as BirthE2eMode)}
-              options={[
-                { label: '极速造件 (~10s)', value: 'fast' },
-                { label: '完整 UI 填表', value: 'ui' },
-                { label: '仅父亲签章', value: 'sign' },
-              ]}
-            />
-          </div>
-
-          <div className="e2e-field-action">
-            {isRunning ? (
-              <Button
-                danger
-                type="primary"
-                size="large"
-                icon={<StopOutlined aria-hidden />}
-                loading={busyAction}
-                onClick={() => void handleStop()}
-              >
-                终止执行
-              </Button>
-            ) : (
-              <Button
-                type="primary"
-                size="large"
-                icon={<PlayCircleOutlined aria-hidden />}
-                loading={busyAction}
-                onClick={() => void handleStart()}
-              >
-                开始测试
-              </Button>
-            )}
-          </div>
-        </div>
-
-        <div className="e2e-guardrail-bar">
-          <SafetyOutlined style={{ color: env === 'production' ? '#b25000' : '#007aff' }} />
-          {env === 'production' ? (
-            <span>
-              <strong>生产安全护栏</strong>：已禁止撤件 (deleteBron)，UI 模式强制 <code className="mono">--trim</code> 命中首个保存接口即止步
-            </span>
-          ) : (
-            <span>
-              测试环境默认静默前置自检与清理在办数据 · 父母三要素与填表模板已预填
-              {hasOverrides && <Tag color="blue" style={{ marginLeft: 8 }}>已启用字段覆写</Tag>}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Layer 2: 列表态 / 聚焦执行态 */}
-      {!inspectedRun ? (
-        <Section
-          title={
-            <Space>
-              <span>近期测试记录</span>
-              <span className="muted">共 {runs.length} 条</span>
-            </Space>
-          }
-          extra={
-            <Button size="small" icon={<ReloadOutlined aria-hidden />} loading={loading} onClick={() => void loadBootstrap()}>
-              刷新
-            </Button>
-          }
-        >
-          <Table
-            size="small"
-            rowKey="id"
-            loading={loading}
-            dataSource={runs}
-            pagination={{ pageSize: 10, hideOnSinglePage: true }}
-            locale={{
-              emptyText: (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description="还没有全流程测试记录，选择上方账号对后点击「开始测试」即可发起"
-                />
-              ),
-            }}
-            columns={[
-              {
-                title: '开始时间',
-                dataIndex: 'startedAt',
-                width: 140,
-                render: (ts: number) => <span className="mono">{formatTime(ts)}</span>,
-              },
-              {
-                title: '环境',
-                dataIndex: 'env',
-                width: 78,
-                render: (e: LoginEnv) => <Tag color={e === 'production' ? 'green' : 'blue'}>{e === 'production' ? '生产' : '测试'}</Tag>,
-              },
-              {
-                title: '方式',
-                dataIndex: 'mode',
-                width: 112,
-                render: (m: BirthE2eMode) => <Tag color={MODE_COLORS[m]}>{MODE_LABELS[m]}</Tag>,
-              },
-              {
-                title: '测试账号对',
-                dataIndex: 'pairName',
-                width: 170,
-                render: (name: string, row: BirthE2eRun) => (
-                  <div>
-                    <div style={{ fontWeight: 500 }}>{name}</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      {row.motherName} / {row.fatherName}
-                    </div>
-                  </div>
-                ),
-              },
-              {
-                title: '结果与摘要',
-                render: (_, row: BirthE2eRun) => (
-                  <Space size={6} wrap>
-                    <RunStatusTag status={row.status} />
-                    {row.failSummary ? (
-                      <span style={{ color: '#d70015', fontSize: 12.5 }}>{row.failSummary}</span>
-                    ) : row.applyNo ? (
-                      <span className="muted" style={{ fontSize: 12.5 }}>已生成新办件</span>
-                    ) : null}
-                  </Space>
-                ),
-              },
-              {
-                title: '办件编码',
-                dataIndex: 'applyNo',
-                width: 200,
-                render: (applyNo: string) =>
-                  applyNo ? (
-                    <Space size={4}>
-                      <span className="mono">{applyNo}</span>
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<CopyOutlined aria-hidden />}
-                        onClick={() => copyText(applyNo, '办件编码')}
-                      />
-                    </Space>
-                  ) : (
-                    <span className="muted">—</span>
-                  ),
-              },
-              {
-                title: '耗时',
-                dataIndex: 'durationMs',
-                width: 76,
-                render: (ms?: number) => <span className="mono muted">{formatDuration(ms)}</span>,
-              },
-              {
-                title: '操作',
-                width: 210,
-                render: (_, row: BirthE2eRun) => (
-                  <Space size={2}>
-                    <Button type="link" size="small" onClick={() => void openRunDetail(row)}>
-                      详情
-                    </Button>
-                    {row.applyNo && (
-                      <>
-                        <Button type="link" size="small" onClick={() => handoffTo('birth-compare', row.applyNo)}>
-                          比对
-                        </Button>
-                        {row.env === 'test' && (
-                          <Button type="link" size="small" onClick={() => handoffTo('birth-complete', row.applyNo)}>
-                            办结
-                          </Button>
-                        )}
-                      </>
-                    )}
-                    {row.status !== 'running' && (
-                      <Popconfirm title="确认删除这条测试记录？" onConfirm={() => void deleteRun(row.id)}>
-                        <Button type="text" size="small" danger icon={<DeleteOutlined aria-hidden />} />
-                      </Popconfirm>
-                    )}
-                  </Space>
-                ),
-              },
-            ]}
-          />
-        </Section>
-      ) : (
-        <div className="e2e-focus-wrap">
-          {/* 单行极简顶栏（无冗余快照卡、无原始日志入口） */}
-          <div className="e2e-focus-header">
-            <Space wrap size={8}>
-              <Button
-                size="small"
-                icon={<ArrowLeftOutlined aria-hidden />}
-                onClick={() => {
-                  setInspectedRunId(null);
-                  setInspectedRun(null);
-                }}
-              >
-                返回记录
-              </Button>
-              <RunStatusTag status={inspectedRun.status} />
-              <Tag color={inspectedRun.env === 'production' ? 'green' : 'blue'}>
-                {inspectedRun.env === 'production' ? '生产' : '测试'}
-              </Tag>
-              <Tag color={MODE_COLORS[inspectedRun.mode]}>{MODE_LABELS[inspectedRun.mode]}</Tag>
-              <span style={{ fontWeight: 550 }}>{inspectedRun.pairName}</span>
-              <span className="muted" style={{ fontSize: 12.5 }}>
-                {cleanAccountName(inspectedRun.motherName)} / {cleanAccountName(inspectedRun.fatherName)}
-              </span>
-              {inspectedRun.applyNo && (
-                <Tooltip title="点击复制办件编码">
-                  <button
-                    type="button"
-                    className="e2e-apply-chip mono"
-                    onClick={() => copyText(inspectedRun.applyNo, '办件编码')}
-                  >
-                    {inspectedRun.applyNo}
-                    <CopyOutlined style={{ fontSize: 11 }} />
-                  </button>
-                </Tooltip>
+      {/* ================= 页面 1：配置选择页 ================= */}
+      {view === 'setup' && (
+        <>
+          <div className="page-title">
+            <div>
+              <h1>全流程测试</h1>
+              <p>选择目标环境、执行方式与测试账号对，点击开始进入执行监控</p>
+            </div>
+            <Space size={8}>
+              {isRunning && inspectedRun && (
+                <Button
+                  type="primary"
+                  ghost
+                  icon={<LoadingOutlined />}
+                  onClick={() => setView('monitor')}
+                >
+                  查看正在进行的测试
+                </Button>
               )}
-              <span className="mono muted">{formatDuration(inspectedRun.durationMs)}</span>
+              <Tooltip title="高级配置与字段覆写">
+                <Button
+                  icon={<SettingOutlined aria-hidden />}
+                  aria-label="高级配置"
+                  onClick={openConfigDrawer}
+                >
+                  高级配置
+                </Button>
+              </Tooltip>
             </Space>
-            {inspectedRun.applyNo && (
-              <Space wrap size={6}>
-                <Button size="small" onClick={() => handoffTo('cases', inspectedRun.applyNo)}>
-                  查办件
-                </Button>
-                <Button size="small" onClick={() => handoffTo('birth-compare', inspectedRun.applyNo)}>
-                  去比对
-                </Button>
-                {inspectedRun.env === 'test' && (
-                  <Button size="small" onClick={() => handoffTo('birth-complete', inspectedRun.applyNo)}>
-                    模拟办结
+          </div>
+
+          <div className="e2e-setup-card">
+            <div className="e2e-setup-grid">
+              <div className="e2e-field-block">
+                <span className="e2e-field-label">目标环境</span>
+                <Segmented
+                  className="env-segmented"
+                  value={env}
+                  disabled={isRunning}
+                  onChange={value => setEnv(value as LoginEnv)}
+                  options={[
+                    { label: '测试环境', value: 'test' },
+                    { label: '生产环境', value: 'production' },
+                  ]}
+                />
+              </div>
+
+              <div className="e2e-field-block">
+                <span className="e2e-field-label">执行方式</span>
+                <Segmented
+                  value={mode}
+                  disabled={isRunning}
+                  onChange={v => setMode(v as BirthE2eMode)}
+                  options={[
+                    { label: '全流程模拟', value: 'ui' },
+                    { label: '极速造件', value: 'fast' },
+                    { label: '仅父亲签章', value: 'sign' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="e2e-launch-row" style={{ marginTop: 16 }}>
+              <div className="e2e-field-pair">
+                <span className="e2e-field-label">测试账号对</span>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Select
+                    style={{ flex: 1, minWidth: 260 }}
+                    size="large"
+                    placeholder="请选择夫妻测试账号对"
+                    value={selectedPairId || undefined}
+                    disabled={isRunning}
+                    onChange={setSelectedPairId}
+                    notFoundContent="暂无账号对，请点击右侧「管理」添加"
+                    options={pairs.map(p => ({
+                      value: p.id,
+                      label: (
+                        <span className="e2e-pair-option">
+                          <strong>{p.name}</strong>
+                          <span className="muted">
+                            母:{p.motherName} · 父:{p.fatherName}
+                          </span>
+                          {p.regionTag && <Tag style={{ marginInlineStart: 4 }}>{p.regionTag}</Tag>}
+                        </span>
+                      ),
+                    }))}
+                  />
+                  <Button
+                    size="large"
+                    icon={<TeamOutlined aria-hidden />}
+                    disabled={isRunning}
+                    onClick={() => {
+                      openNewPairForm();
+                      setPairModalOpen(true);
+                    }}
+                  >
+                    管理
+                  </Button>
+                </Space.Compact>
+              </div>
+
+              <div className="e2e-field-action">
+                {isRunning ? (
+                  <Button
+                    danger
+                    type="primary"
+                    size="large"
+                    icon={<StopOutlined aria-hidden />}
+                    loading={busyAction}
+                    onClick={() => void handleStop()}
+                  >
+                    终止执行
+                  </Button>
+                ) : (
+                  <Button
+                    type="primary"
+                    size="large"
+                    icon={<PlayCircleOutlined aria-hidden />}
+                    loading={busyAction}
+                    onClick={() => void startRun()}
+                  >
+                    开始测试
                   </Button>
                 )}
-              </Space>
-            )}
+              </div>
+            </div>
+
+            <div className="e2e-guardrail-bar">
+              <SafetyOutlined style={{ color: env === 'production' ? '#b25000' : '#007aff' }} />
+              {env === 'production' ? (
+                <span>
+                  <strong>生产安全护栏</strong>：已禁止撤件 (deleteBron)，全流程模拟强制 <code className="mono">--trim</code> 命中首个保存接口即止步
+                </span>
+              ) : (
+                <span>
+                  测试环境默认静默前置自检与清理在办数据 · 父母三要素与填表模板已预填
+                  {hasOverrides && <Tag color="blue" style={{ marginLeft: 8 }}>已启用字段覆写</Tag>}
+                </span>
+              )}
+            </div>
           </div>
 
-          {/* 核心双栏：左侧（顶部阶段节点 + 当前阶段垂直子节点流）与右侧（实时手机预览屏）同一层级对齐 */}
+          <Section
+            title={
+              <Space>
+                <span>近期测试记录</span>
+                <span className="muted">共 {runs.length} 条</span>
+              </Space>
+            }
+            extra={
+              <Button size="small" icon={<ReloadOutlined aria-hidden />} loading={loading} onClick={() => void loadBootstrap()}>
+                刷新
+              </Button>
+            }
+          >
+            <Table
+              size="small"
+              rowKey="id"
+              loading={loading}
+              dataSource={runs}
+              pagination={{ pageSize: 10, hideOnSinglePage: true }}
+              locale={{
+                emptyText: (
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description="还没有全流程测试记录，选择上方账号对后点击「开始测试」即可发起"
+                  />
+                ),
+              }}
+              columns={[
+                {
+                  title: '开始时间',
+                  dataIndex: 'startedAt',
+                  width: 140,
+                  render: (ts: number) => <span className="mono">{formatTime(ts)}</span>,
+                },
+                {
+                  title: '环境',
+                  dataIndex: 'env',
+                  width: 78,
+                  render: (e: LoginEnv) => <Tag color={e === 'production' ? 'green' : 'blue'}>{e === 'production' ? '生产' : '测试'}</Tag>,
+                },
+                {
+                  title: '方式',
+                  dataIndex: 'mode',
+                  width: 112,
+                  render: (m: BirthE2eMode) => <Tag color={MODE_COLORS[m]}>{MODE_LABELS[m]}</Tag>,
+                },
+                {
+                  title: '测试账号对',
+                  dataIndex: 'pairName',
+                  width: 170,
+                  render: (name: string, row: BirthE2eRun) => (
+                    <div>
+                      <div style={{ fontWeight: 500 }}>{name}</div>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {cleanAccountName(row.motherName)} / {cleanAccountName(row.fatherName)}
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  title: '结果与摘要',
+                  render: (_, row: BirthE2eRun) => (
+                    <Space size={6} wrap>
+                      <RunStatusTag status={row.status} />
+                      {row.failSummary ? (
+                        <span style={{ color: '#d70015', fontSize: 12.5 }}>{row.failSummary}</span>
+                      ) : row.applyNo ? (
+                        <span className="muted" style={{ fontSize: 12.5 }}>已生成新办件</span>
+                      ) : null}
+                    </Space>
+                  ),
+                },
+                {
+                  title: '办件编码',
+                  dataIndex: 'applyNo',
+                  width: 200,
+                  render: (applyNo: string) =>
+                    applyNo ? (
+                      <Space size={4}>
+                        <span className="mono">{applyNo}</span>
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<CopyOutlined aria-hidden />}
+                          onClick={() => copyText(applyNo, '办件编码')}
+                        />
+                      </Space>
+                    ) : (
+                      <span className="muted">—</span>
+                    ),
+                },
+                {
+                  title: '耗时',
+                  dataIndex: 'durationMs',
+                  width: 76,
+                  render: (ms?: number) => <span className="mono muted">{formatDuration(ms)}</span>,
+                },
+                {
+                  title: '操作',
+                  width: 160,
+                  render: (_, row: BirthE2eRun) => (
+                    <Space size={4}>
+                      <Button type="link" size="small" onClick={() => void openRunDetail(row)}>
+                        {row.status === 'running' ? '查看监控' : '结果页'}
+                      </Button>
+                      {row.status !== 'running' && (
+                        <Popconfirm title="确认删除这条测试记录？" onConfirm={() => void deleteRun(row.id)}>
+                          <Button type="text" size="small" danger icon={<DeleteOutlined aria-hidden />} />
+                        </Popconfirm>
+                      )}
+                    </Space>
+                  ),
+                },
+              ]}
+            />
+          </Section>
+        </>
+      )}
+
+      {/* ================= 页面 2：纯净执行监控页 ================= */}
+      {view === 'monitor' && inspectedRun && (
+        <div className="e2e-focus-wrap">
+          <div className="e2e-monitor-bar">
+            <Space size={8}>
+              {inspectedRun.status !== 'running' ? (
+                <Button
+                  size="small"
+                  icon={<ArrowLeftOutlined aria-hidden />}
+                  onClick={() => setView('finish')}
+                >
+                  返回结束页
+                </Button>
+              ) : (
+                <Button
+                  size="small"
+                  icon={<ArrowLeftOutlined aria-hidden />}
+                  onClick={() => setView('setup')}
+                >
+                  返回配置
+                </Button>
+              )}
+              {inspectedRun.status !== 'running' && (
+                <Button
+                  size="small"
+                  type="text"
+                  onClick={() => setView('setup')}
+                >
+                  配置页
+                </Button>
+              )}
+            </Space>
+            <Space size={8}>
+              {inspectedRun.status === 'running' ? (
+                <Button
+                  danger
+                  size="small"
+                  icon={<StopOutlined aria-hidden />}
+                  loading={busyAction}
+                  onClick={() => void handleStop()}
+                >
+                  终止执行
+                </Button>
+              ) : (
+                <Button
+                  type="primary"
+                  size="small"
+                  onClick={() => setView('finish')}
+                >
+                  查看结束汇总
+                </Button>
+              )}
+            </Space>
+          </div>
+
           <div className={`e2e-workspace-grid ${showPhonePreview ? '' : 'is-single'}`}>
             <div className="e2e-left-col">
-              {/* 顶部 4 阶段节点条（与右侧预览屏顶部齐平） */}
+              {/* 顶部 4 阶段节点条 */}
               <div className="e2e-stage-bar">
                 {inspectedRun.stages.map((stage, idx) => {
                   const isSelected = focusedStage?.key === stage.key;
@@ -799,6 +887,7 @@ export function BirthE2ePage({
                       onClick={() => {
                         setSelectedStageKey(stage.key);
                         setManualStagePinned(true);
+                        setAutoFollowNode(true);
                       }}
                     >
                       <div className="e2e-stage-tab-top">
@@ -819,7 +908,7 @@ export function BirthE2ePage({
                 })}
               </div>
 
-              {/* 左侧只展示当前聚焦阶段的从上到下垂直子节点流 */}
+              {/* 当前聚焦阶段垂直子节点流（当前执行节点始终居中可见） */}
               {focusedStage && (
                 <section className="e2e-focus-stage-card">
                   <div className="e2e-focus-stage-head">
@@ -833,107 +922,122 @@ export function BirthE2ePage({
                     <span className="mono muted">{formatDuration(focusedStage.durationMs)}</span>
                   </div>
 
-                  <div ref={vflowRef} className="e2e-vflow">
-                    {focusedStage.steps.map((sub, idx) => {
-                      const isLiveStep = sub.status === 'running' && inspectedRun.currentPageTitle;
-                      const isFailedStep = sub.status === 'fail';
-                      return (
-                        <div key={sub.id} data-step-id={sub.id} className={`e2e-vnode is-${sub.status}`}>
-                          <div className="e2e-vnode-rail">
-                            <div className={`e2e-vnode-marker is-${sub.status}`}>
-                              {sub.status === 'pass' ? (
-                                '✓'
-                              ) : sub.status === 'fail' ? (
-                                '✕'
-                              ) : sub.status === 'running' ? (
-                                <LoadingOutlined style={{ fontSize: 12 }} />
-                              ) : sub.status === 'skip' ? (
-                                '–'
-                              ) : (
-                                idx + 1
-                              )}
-                            </div>
-                            <div className="e2e-vnode-line" />
-                          </div>
-
-                          <div className={`e2e-vnode-card is-${sub.status}`}>
-                            <div className="e2e-vnode-head">
-                              <div className="e2e-vnode-title-wrap">
-                                <span className="e2e-vnode-title">{sub.title}</span>
-                                {sub.endpoint && <code className="e2e-endpoint mono">{sub.endpoint}</code>}
-                              </div>
-                              {sub.durationMs != null && (
-                                <span className="mono muted" style={{ fontSize: 12 }}>
-                                  {formatDuration(sub.durationMs)}
-                                </span>
-                              )}
-                            </div>
-
-                            {sub.detail && !isFailedStep && (
-                              <div className="e2e-vnode-detail">{sub.detail}</div>
-                            )}
-
-                            {isLiveStep && (
-                              <div className="e2e-live-banner">
-                                <span className="e2e-live-dot is-running" />
-                                <span className="e2e-live-page">{inspectedRun.currentPageTitle}</span>
-                                {inspectedRun.currentAction && (
-                                  <span className="muted e2e-live-action">{inspectedRun.currentAction}</span>
+                  <div className="e2e-vflow-shell">
+                    <div
+                      ref={vflowRef}
+                      className="e2e-vflow"
+                      onWheel={() => {
+                        if (activeFocusStep) setAutoFollowNode(false);
+                      }}
+                      onTouchMove={() => {
+                        if (activeFocusStep) setAutoFollowNode(false);
+                      }}
+                    >
+                      {focusedStage.steps.map((sub, idx) => {
+                        const isLiveStep = sub.status === 'running' && inspectedRun.currentPageTitle;
+                        const isFailedStep = sub.status === 'fail';
+                        return (
+                          <div key={sub.id} data-step-id={sub.id} className={`e2e-vnode is-${sub.status}`}>
+                            <div className="e2e-vnode-rail">
+                              <div className={`e2e-vnode-marker is-${sub.status}`}>
+                                {sub.status === 'pass' ? (
+                                  '✓'
+                                ) : sub.status === 'fail' ? (
+                                  '✕'
+                                ) : sub.status === 'running' ? (
+                                  <LoadingOutlined style={{ fontSize: 12 }} />
+                                ) : sub.status === 'skip' ? (
+                                  '–'
+                                ) : (
+                                  idx + 1
                                 )}
                               </div>
-                            )}
+                              <div className="e2e-vnode-line" />
+                            </div>
 
-                            {isFailedStep && (
-                              <div className="e2e-vnode-error-box">
-                                <div className="e2e-vnode-error-title">
-                                  {inspectedRun.diagnosis?.title || '节点执行异常，流程已熔断'}
+                            <div className={`e2e-vnode-card is-${sub.status}`}>
+                              <div className="e2e-vnode-head">
+                                <div className="e2e-vnode-title-wrap">
+                                  <span className="e2e-vnode-title">{sub.title}</span>
+                                  {sub.endpoint && <code className="e2e-endpoint mono">{sub.endpoint}</code>}
                                 </div>
-                                <div className="e2e-vnode-error-desc">
-                                  {sub.detail || inspectedRun.failSummary || inspectedRun.diagnosis?.detail}
-                                </div>
-                                {inspectedRun.diagnosis?.suggestion && (
-                                  <div className="e2e-vnode-error-tip">{inspectedRun.diagnosis.suggestion}</div>
+                                {sub.durationMs != null && (
+                                  <span className="mono muted" style={{ fontSize: 12 }}>
+                                    {formatDuration(sub.durationMs)}
+                                  </span>
                                 )}
-                                <div className="e2e-vnode-error-actions">
-                                  <Space size={8} wrap>
-                                    <Button
-                                      size="small"
-                                      icon={<CopyOutlined aria-hidden />}
-                                      onClick={() =>
-                                        copyText(
-                                          [
-                                            `阶段：${focusedStage.title}`,
-                                            `节点：${sub.title}`,
-                                            `页面：${inspectedRun.currentPageTitle || '—'} (${inspectedRun.currentPageId || '—'})`,
-                                            `错误：${sub.detail || inspectedRun.failSummary || '—'}`,
-                                          ].join('\n'),
-                                          '错误现场',
-                                        )
-                                      }
-                                    >
-                                      复制错误现场
-                                    </Button>
-                                    <Button
-                                      size="small"
-                                      loading={probeBusy}
-                                      onClick={() => void handleCopyDomProbe(inspectedRun.id)}
-                                    >
-                                      复制表单 DOM
-                                    </Button>
-                                  </Space>
-                                </div>
                               </div>
-                            )}
+
+                              {sub.detail && !isFailedStep && (
+                                <div className="e2e-vnode-detail">{sub.detail}</div>
+                              )}
+
+                              {isLiveStep && (
+                                <div className="e2e-live-banner">
+                                  <span className="e2e-live-dot is-running" />
+                                  <span className="e2e-live-page">{inspectedRun.currentPageTitle}</span>
+                                  {inspectedRun.currentAction && (
+                                    <span className="muted e2e-live-action">{inspectedRun.currentAction}</span>
+                                  )}
+                                </div>
+                              )}
+
+                              {isFailedStep && (
+                                <div className="e2e-vnode-error-box">
+                                  <div className="e2e-vnode-error-title">
+                                    {inspectedRun.diagnosis?.title || '节点执行异常，流程已熔断'}
+                                  </div>
+                                  <div className="e2e-vnode-error-desc">
+                                    {sub.detail || inspectedRun.failSummary || inspectedRun.diagnosis?.detail}
+                                  </div>
+                                  {inspectedRun.diagnosis?.suggestion && (
+                                    <div className="e2e-vnode-error-tip">{inspectedRun.diagnosis.suggestion}</div>
+                                  )}
+                                  <div className="e2e-vnode-error-actions">
+                                    <Space size={8} wrap>
+                                      <Button
+                                        size="small"
+                                        icon={<CopyOutlined aria-hidden />}
+                                        onClick={() => copyErrorSnapshot(inspectedRun, focusedStage, sub)}
+                                      >
+                                        复制错误现场
+                                      </Button>
+                                      <Button
+                                        size="small"
+                                        loading={probeBusy}
+                                        onClick={() => void handleCopyDomProbe(inspectedRun.id)}
+                                      >
+                                        复制表单 DOM
+                                      </Button>
+                                    </Space>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
+
+                    {!autoFollowNode && activeFocusStep && (
+                      <button
+                        type="button"
+                        className="e2e-recenter-pill"
+                        onClick={() => {
+                          setAutoFollowNode(true);
+                          scrollActiveNodeToCenter('smooth');
+                        }}
+                      >
+                        <AimOutlined />
+                        <span>定位当前节点</span>
+                      </button>
+                    )}
                   </div>
                 </section>
               )}
             </div>
 
-            {/* 右侧：CDP 实时投屏 + 可点击接管（与左侧顶部阶段节点同一层级） */}
+            {/* 右侧：CDP 实时投屏 + 可点击接管 */}
             {showPhonePreview && (
               <aside className="e2e-preview-col">
                 <div className="e2e-phone-card">
@@ -1001,6 +1105,256 @@ export function BirthE2ePage({
                 </div>
               </aside>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 页面 3：结束汇总页 ================= */}
+      {view === 'finish' && inspectedRun && (
+        <div className="e2e-finish-wrap">
+          <div className="e2e-monitor-bar">
+            <Button
+              size="small"
+              icon={<ArrowLeftOutlined aria-hidden />}
+              onClick={() => setView('setup')}
+            >
+              返回配置页
+            </Button>
+            <Space size={8}>
+              <Button
+                size="small"
+                icon={<EyeOutlined aria-hidden />}
+                onClick={() => {
+                  setSelectedStageKey(pickFocusStageKey(inspectedRun));
+                  setManualStagePinned(false);
+                  setAutoFollowNode(true);
+                  setView('monitor');
+                }}
+              >
+                查看执行细节
+              </Button>
+              <Button
+                type="primary"
+                size="small"
+                icon={<PlayCircleOutlined aria-hidden />}
+                loading={busyAction}
+                onClick={() =>
+                  void startRun({
+                    env: inspectedRun.env,
+                    mode: inspectedRun.mode,
+                    pairId: inspectedRun.pairId || selectedPairId,
+                  })
+                }
+              >
+                再测一次
+              </Button>
+            </Space>
+          </div>
+
+          <section className={`e2e-finish-hero is-${inspectedRun.status}`}>
+            <div className={`e2e-finish-icon is-${inspectedRun.status}`}>
+              {inspectedRun.status === 'pass' ? (
+                <CheckCircleFilled />
+              ) : inspectedRun.status === 'aborted' ? (
+                <StopOutlined />
+              ) : (
+                <CloseCircleFilled />
+              )}
+            </div>
+
+            <div className="e2e-finish-hero-body">
+              <h1 className="e2e-finish-title">
+                {inspectedRun.status === 'pass'
+                  ? '全流程测试完成'
+                  : inspectedRun.status === 'aborted'
+                    ? '测试已手动终止'
+                    : '流程执行异常已熔断'}
+              </h1>
+              <p className="e2e-finish-sub">
+                <span>{inspectedRun.env === 'production' ? '生产环境' : '测试环境'}</span>
+                <span>·</span>
+                <span>{MODE_LABELS[inspectedRun.mode]}</span>
+                <span>·</span>
+                <span>
+                  {inspectedRun.pairName}（{cleanAccountName(inspectedRun.motherName)} / {cleanAccountName(inspectedRun.fatherName)}）
+                </span>
+                <span>·</span>
+                <span className="mono">总耗时 {formatDuration(inspectedRun.durationMs)}</span>
+              </p>
+
+              {inspectedRun.status === 'fail' && (
+                <div className="e2e-finish-error-panel">
+                  <div className="e2e-vnode-error-title">
+                    {failedCtx.stage ? `${failedCtx.stage.title}` : '异常阶段'}
+                    {failedCtx.step ? ` · ${failedCtx.step.title}` : ''}
+                  </div>
+                  <div className="e2e-vnode-error-desc">
+                    {failedCtx.step?.detail || inspectedRun.failSummary || inspectedRun.diagnosis?.detail || '流程执行未通过，请查看执行细节核对画面。'}
+                  </div>
+                  {inspectedRun.diagnosis?.suggestion && (
+                    <div className="e2e-vnode-error-tip">{inspectedRun.diagnosis.suggestion}</div>
+                  )}
+                  <Space size={8} wrap style={{ marginTop: 4 }}>
+                    <Button
+                      size="small"
+                      icon={<CopyOutlined aria-hidden />}
+                      onClick={() => copyErrorSnapshot(inspectedRun, failedCtx.stage, failedCtx.step)}
+                    >
+                      复制错误现场
+                    </Button>
+                    <Button
+                      size="small"
+                      loading={probeBusy}
+                      onClick={() => void handleCopyDomProbe(inspectedRun.id)}
+                    >
+                      复制表单 DOM
+                    </Button>
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      icon={<EyeOutlined aria-hidden />}
+                      onClick={() => {
+                        setSelectedStageKey(pickFocusStageKey(inspectedRun));
+                        setManualStagePinned(false);
+                        setAutoFollowNode(true);
+                        setView('monitor');
+                      }}
+                    >
+                      查看异常定格画面
+                    </Button>
+                  </Space>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 办件编码卡 */}
+          {inspectedRun.applyNo && (
+            <section className="e2e-finish-case-card">
+              <div>
+                <div className="e2e-finish-case-label">办件编码</div>
+                <div className="e2e-finish-case-no mono">{inspectedRun.applyNo}</div>
+              </div>
+              <Button
+                type="primary"
+                ghost
+                icon={<CopyOutlined aria-hidden />}
+                onClick={() => copyText(inspectedRun.applyNo, '办件编码')}
+              >
+                复制办件编码
+              </Button>
+            </section>
+          )}
+
+          {/* 4 阶段耗时总览（点击可直达对应阶段明细） */}
+          <div className="e2e-finish-section">
+            <div className="e2e-finish-section-head">
+              <h3>阶段执行总览</h3>
+              <span className="muted">点击任意阶段可查看详细节点记录</span>
+            </div>
+            <div className="e2e-stage-bar">
+              {inspectedRun.stages.map((stage, idx) => (
+                <button
+                  key={stage.key}
+                  type="button"
+                  className={`e2e-stage-tab is-${stage.status}`}
+                  onClick={() => {
+                    setSelectedStageKey(stage.key);
+                    setManualStagePinned(true);
+                    setAutoFollowNode(true);
+                    setView('monitor');
+                  }}
+                >
+                  <div className="e2e-stage-tab-top">
+                    <div className="e2e-stage-tab-left">
+                      <StepIcon status={stage.status} />
+                      <span className="e2e-step-index">0{idx + 1}</span>
+                      <strong className="e2e-stage-tab-name">{stage.title}</strong>
+                    </div>
+                    {stage.durationMs != null && (
+                      <span className="e2e-stage-tab-dur mono">{formatDuration(stage.durationMs)}</span>
+                    )}
+                  </div>
+                  <div className="e2e-stage-tab-sub">
+                    {stage.summary || (stage.status === 'skip' ? '已跳过' : '未执行')}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 后续快捷操作（直接跳转，不自动携带 applyNo） */}
+          <div className="e2e-finish-section">
+            <div className="e2e-finish-section-head">
+              <h3>后续操作</h3>
+            </div>
+            <div className="e2e-finish-actions">
+              {inspectedRun.env === 'test' && (
+                <button
+                  type="button"
+                  className="e2e-action-card"
+                  onClick={() => onNavigate('birth-complete')}
+                >
+                  <div className="e2e-action-card-icon is-green">
+                    <ThunderboltOutlined />
+                  </div>
+                  <div className="e2e-action-card-body">
+                    <strong>模拟办结</strong>
+                    <span>前往模拟办结页推进联办审批</span>
+                  </div>
+                  <RightOutlined className="e2e-action-card-arrow" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="e2e-action-card"
+                onClick={() => onNavigate('cases')}
+              >
+                <div className="e2e-action-card-icon is-blue">
+                  <FileSearchOutlined />
+                </div>
+                <div className="e2e-action-card-body">
+                  <strong>查办件</strong>
+                  <span>前往办件库查询详情与材料</span>
+                </div>
+                <RightOutlined className="e2e-action-card-arrow" />
+              </button>
+
+              <button
+                type="button"
+                className="e2e-action-card"
+                onClick={() => onNavigate('birth-compare')}
+              >
+                <div className="e2e-action-card-icon is-purple">
+                  <DiffOutlined />
+                </div>
+                <div className="e2e-action-card-body">
+                  <strong>办件比对</strong>
+                  <span>与其他办件核对字段及材料差异</span>
+                </div>
+                <RightOutlined className="e2e-action-card-arrow" />
+              </button>
+
+              {inspectedRun.env === 'test' && (
+                <button
+                  type="button"
+                  className="e2e-action-card"
+                  disabled={resetBusy}
+                  onClick={() => void triggerReset(inspectedRun.env, inspectedRun.pairId || selectedPairId)}
+                >
+                  <div className="e2e-action-card-icon is-amber">
+                    {resetBusy ? <LoadingOutlined /> : <ReloadOutlined />}
+                  </div>
+                  <div className="e2e-action-card-body">
+                    <strong>撤件重置</strong>
+                    <span>清理测试环境在办数据以便下轮复测</span>
+                  </div>
+                  <RightOutlined className="e2e-action-card-arrow" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1100,7 +1454,7 @@ export function BirthE2ePage({
               icon={<ThunderboltOutlined aria-hidden />}
               disabled={env === 'production' || !selectedPair}
               loading={resetBusy}
-              onClick={() => void handleManualReset()}
+              onClick={() => void triggerReset(env, selectedPairId)}
             >
               手动触发撤件重置 (deleteBron)
             </Button>
