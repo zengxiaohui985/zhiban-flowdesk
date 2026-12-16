@@ -1643,7 +1643,7 @@ export async function runMotherFormStateMachine(options: {
   let tab8ViewedDetail = false;
   let tab8AgreedCustom = false;
 
-  for (let tick = 0; tick < 45; tick++) {
+  for (let tick = 0; tick < 65; tick++) {
     if (env === 'production' && isSaveHit()) {
       onLog('info', '生产环境 --trim 安全护栏生效：已命中首个 saveBornData 200，立即止步');
       await emitProgress(cdp, 'form-tab8', '附件与签章提交', '命中生产安全护栏自动止步', onProgress);
@@ -1813,7 +1813,7 @@ export async function runMotherFormStateMachine(options: {
       };
 
       if (state.pageId === 'form-tab8') {
-        // 0) 若页面正在 Loading / 生成登记表中，绝不连续乱点，也不消耗重试次数
+        // 0) 若页面正在显示可见的 Loading Toast（且尚未弹出 PDF 预览/去签章浮层），先等待不乱点
         const loadingText = await cdp.eval<string>(`(() => {
           const isVis = el => {
             if (!el) return false;
@@ -1821,18 +1821,43 @@ export async function runMotherFormStateMachine(options: {
             const s = getComputedStyle(el);
             return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
           };
-          const spinner = Array.from(document.querySelectorAll('.van-toast--loading, .van-loading, .van-overlay')).find(el => {
-            if (!isVis(el)) return false;
-            if (el.classList.contains('van-overlay')) return Boolean(document.querySelector('.van-toast--loading, .van-loading'));
-            return true;
-          });
-          if (!spinner) return '';
-          return (spinner.innerText || '页面加载中').replace(/\\s+/g, ' ').trim() || '页面加载中';
+          const hasPreview = Array.from(document.querySelectorAll('.tb-preview-mobile, #pdf-container')).some(isVis);
+          if (hasPreview) return '';
+          const toast = Array.from(document.querySelectorAll('.van-toast--loading')).find(isVis);
+          if (!toast) return '';
+          return (toast.innerText || '正在加载中').replace(/\\s+/g, ' ').trim() || '正在加载中';
         })()`);
         if (loadingText) {
           pageRetries.set('form-tab8', Math.max(1, retries - 1));
-          await emitProgress(cdp, 'form-tab8', '附件与签章提交', `页面${loadingText}，耐心等待中…`, onProgress);
-          await sleepWithAbort(1500, signal);
+          await emitProgress(cdp, 'form-tab8', '附件与签章提交', `${loadingText}，耐心等待中…`, onProgress);
+          await sleepWithAbort(1200, signal);
+          continue;
+        }
+
+        // 0.5) 若登记表 PDF 预览弹窗已打开（.tb-preview-mobile），优先点击「去签章 / 去签名 / 确认签署」
+        const previewSignBtn = await cdp.eval<string | null>(`(() => {
+          const isVis = el => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            const s = getComputedStyle(el);
+            return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+          };
+          const popup = Array.from(document.querySelectorAll('.van-popup--center, .tb-preview-mobile, .van-popup')).find(
+            el => isVis(el) && (el.classList.contains('tb-preview-mobile') || Boolean(el.querySelector('.tb-preview-mobile, #pdf-container'))),
+          );
+          if (!popup) return null;
+          const btns = Array.from(popup.querySelectorAll('button, .van-button, [role="button"]')).filter(isVis);
+          const target = btns.find(b => !b.disabled && /^(去签章|去签名|电子签章|手写签名|确认签署|关闭样证|我已核对|确认无误)$/.test((b.innerText || '').replace(/\\s+/g, '').trim()));
+          if (!target) return null;
+          const label = (target.innerText || '').replace(/\\s+/g, '').trim();
+          target.click();
+          return label;
+        })()`);
+        if (previewSignBtn) {
+          pageRetries.set('form-tab8', 1);
+          onLog('info', `[附件与签章提交] 登记表预览弹窗已就绪，点击「${previewSignBtn}」`);
+          await emitProgress(cdp, 'form-tab8', '附件与签章提交', `登记表预览已生成，点击「${previewSignBtn}」`, onProgress);
+          await sleepWithAbort(1400, signal);
           continue;
         }
 
