@@ -336,7 +336,7 @@ function diagnoseFailure(errorText: string, mode: BirthE2eMode, env: LoginEnv): 
   return {
     title: `${mode === 'fast' ? '极速造件' : mode === 'ui' ? '完整 UI 填表' : '仅父亲签章'}执行异常`,
     detail: errorText,
-    suggestion: '可点击「查看原始日志」核对接口返回报文与上下文，修复后一键重试。',
+    suggestion: '可核对右侧定格画面中的校验提示或弹窗，修复后重新执行。',
     level: 'error',
   };
 }
@@ -805,10 +805,11 @@ export function createBirthE2eRunner(options: {
           isSaveHit: () => saveHit,
           onProgress: info => {
             recordFrame(run, info, 'mother_submit');
-            if (info.pageId === 'form-tab4' || info.pageId === 'form-tab8') {
+            if (info.pageId === 'form-tab8' || info.pageId === 'sign-pad') {
+              updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'pass', detail: '8 事项表单已完成填报' });
               updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'running', detail: `${info.pageTitle}：${info.action}` });
             } else {
-              updateSubStep(run, 'mother_submit', 'form_tabs', { detail: `${info.pageTitle}：${info.action}` });
+              updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'running', detail: `${info.pageTitle}：${info.action}` });
             }
           },
           onLog: (level, msg) => pushLog(run, level, msg, 'mother_submit'),
@@ -866,7 +867,7 @@ export function createBirthE2eRunner(options: {
       run.diagnosis = {
         title: `${run.mode === 'ui' ? '完整 UI 填表' : '仅父亲签章'}执行完成`,
         detail: run.applyNo ? `已通过页面状态机完成执行，办件编码 ${run.applyNo}。` : '已通过页面状态机完成执行，可在右侧预览屏核对最终页面。',
-        suggestion: '可直接查看原始日志，或跳转「办件查询」「办件比对」「模拟办结」。',
+        suggestion: '可直接跳转「办件查询」「办件比对」或「模拟办结」继续验证。',
         level: 'success',
       };
     } catch (err) {

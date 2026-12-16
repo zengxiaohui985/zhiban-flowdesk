@@ -363,19 +363,96 @@ export async function detectPageState(cdp: CdpSession): Promise<DetectedPageStat
         pageId = 'sign-pad';
         pageTitle = '母亲电子签章';
       } else {
-        const activeTab = Array.from(document.querySelectorAll('.van-tab--active, .active, [aria-selected="true"], .step-active, .tab-active'))
-          .filter(isVis)
+        // 1. 仅从顶部步骤条（y < 145）提取真正激活的 Tab，避免把整条 8 步导航文案混入判定
+        const tabKeywords = /基本信息|落户|社保卡|医保参保|生育保险|育儿补贴|互助基金|少儿住院|物流|邮寄|附件|签章/;
+        const topActiveByClass = Array.from(
+          document.querySelectorAll('.van-tab--active, .active, .is-active, .current, [aria-selected="true"], .step-active, .tab-active, [class*="active"], [class*="Active"]'),
+        )
+          .filter(el => {
+            if (!isVis(el)) return false;
+            const r = el.getBoundingClientRect();
+            return r.top < 145 && r.height > 16 && r.height < 110 && r.width < 200;
+          })
+          .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim())
+          .filter(t => t && t.length <= 24 && tabKeywords.test(t));
+
+        // 视觉兜底：顶部步骤胶囊中，激活态带有非透明、非白色的底色（如金色/米色）
+        const isColoredBg = bg => {
+          if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') return false;
+          const m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+          if (!m) return false;
+          const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]), a = m[4] === undefined ? 1 : Number(m[4]);
+          if (a < 0.2) return false;
+          if (r > 242 && g > 242 && b > 242) return false;
+          return true;
+        };
+        const topActiveByStyle = Array.from(document.querySelectorAll('div, span, li, a, button'))
+          .filter(el => {
+            if (!isVis(el)) return false;
+            const r = el.getBoundingClientRect();
+            if (r.top >= 145 || r.width < 48 || r.width > 165 || r.height < 22 || r.height > 90) return false;
+            const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (!t || t.length > 24 || !tabKeywords.test(t)) return false;
+            return isColoredBg(getComputedStyle(el).backgroundColor);
+          })
+          .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim());
+
+        const activeTab = (topActiveByClass[0] || topActiveByStyle[0] || '').trim();
+
+        // 2. 提取表单主体区（y >= 130）与底部按钮，用于无高亮命中时的语义兜底
+        const bodyFieldsText = Array.from(document.querySelectorAll('.van-cell, .van-field, label, .form-item, h1, h2, h3, h4, p, div'))
+          .filter(el => {
+            if (!isVis(el) || el.children.length > 3) return false;
+            const r = el.getBoundingClientRect();
+            return r.top >= 130 && r.bottom <= window.innerHeight - 50;
+          })
           .map(el => (el.innerText || '').trim())
-          .join(' ');
-        const probe = activeTab + ' ' + text.slice(0, 400);
-        if (/附件|签章|样证|去签章/.test(probe)) { pageId = 'form-tab8'; pageTitle = '附件与签章提交'; }
-        else if (/物流|邮寄|收件人/.test(probe)) { pageId = 'form-tab7'; pageTitle = '物流信息'; }
-        else if (/互助基金|少儿住院|学年/.test(probe)) { pageId = 'form-tab6'; pageTitle = '少儿住院互助基金'; }
-        else if (/育儿补贴/.test(probe)) { pageId = 'form-tab5'; pageTitle = '育儿补贴'; }
-        else if (/生育保险|核对银行账号|收款银行/.test(probe)) { pageId = 'form-tab4'; pageTitle = '产妇生育保险待遇'; }
-        else if (/社保卡|医保参保/.test(probe)) { pageId = 'form-tab3'; pageTitle = '社保卡及医保参保'; }
-        else if (/落户|婴儿姓名/.test(probe)) { pageId = 'form-tab2'; pageTitle = '婴儿落户信息'; }
-        else { pageId = 'form-tab1'; pageTitle = '基本信息'; }
+          .filter(Boolean)
+          .join(' ')
+          .slice(0, 800);
+
+        const visibleBtnTexts = Array.from(document.querySelectorAll('button, [role="button"], .van-button'))
+          .filter(isVis)
+          .map(b => (b.innerText || '').replace(/\\s+/g, '').trim());
+        const hasNextBtn = visibleBtnTexts.some(t => t === '下一步');
+        const hasFinalBtn = visibleBtnTexts.some(t => /^(去签章|提交|确认提交|查看样证|关闭样证)$/.test(t));
+
+        const matchTab = src => {
+          if (/基本信息/.test(src)) return ['form-tab1', '基本信息'];
+          if (/落户/.test(src)) return ['form-tab2', '婴儿落户信息'];
+          if (/社保卡|医保参保/.test(src)) return ['form-tab3', '社保卡及医保参保'];
+          if (/生育保险/.test(src)) return ['form-tab4', '产妇生育保险待遇'];
+          if (/育儿补贴/.test(src)) return ['form-tab5', '育儿补贴'];
+          if (/互助基金|少儿住院/.test(src)) return ['form-tab6', '少儿住院互助基金'];
+          if (/物流|邮寄/.test(src)) return ['form-tab7', '物流信息'];
+          if (/附件|签章/.test(src)) return ['form-tab8', '附件与签章提交'];
+          return null;
+        };
+
+        const matched = activeTab ? matchTab(activeTab) : null;
+        if (matched) {
+          [pageId, pageTitle] = matched;
+        } else if (hasFinalBtn && !hasNextBtn) {
+          pageId = 'form-tab8'; pageTitle = '附件与签章提交';
+        } else if (/产妇户籍|产妇职业|产妇民族|产妇文化程度/.test(bodyFieldsText)) {
+          pageId = 'form-tab1'; pageTitle = '基本信息';
+        } else if (/婴儿姓名|新生儿姓名|落户地址|落户公安/.test(bodyFieldsText)) {
+          pageId = 'form-tab2'; pageTitle = '婴儿落户信息';
+        } else if (/社保卡|医保参保|参保登记/.test(bodyFieldsText)) {
+          pageId = 'form-tab3'; pageTitle = '社保卡及医保参保';
+        } else if (/核对银行账号|收款银行|开户银行|生育保险/.test(bodyFieldsText)) {
+          pageId = 'form-tab4'; pageTitle = '产妇生育保险待遇';
+        } else if (/育儿补贴/.test(bodyFieldsText)) {
+          pageId = 'form-tab5'; pageTitle = '育儿补贴';
+        } else if (/互助基金|少儿住院|参保学年/.test(bodyFieldsText)) {
+          pageId = 'form-tab6'; pageTitle = '少儿住院互助基金';
+        } else if (/收件人|收件地址|寄递|物流/.test(bodyFieldsText)) {
+          pageId = 'form-tab7'; pageTitle = '物流信息';
+        } else if (/出生医学证明样证|去签章|附件材料/.test(bodyFieldsText)) {
+          pageId = 'form-tab8'; pageTitle = '附件与签章提交';
+        } else {
+          pageId = 'form-tab1'; pageTitle = '基本信息';
+        }
       }
     }
 
@@ -451,11 +528,17 @@ async function clickButtonByText(cdp: CdpSession, texts: string[]): Promise<stri
   })()`);
 }
 
-async function fillInputByLabel(cdp: CdpSession, keywords: string[], value: string): Promise<boolean> {
+async function fillInputByLabel(
+  cdp: CdpSession,
+  keywords: string[],
+  value: string,
+  onlyEmpty = false,
+): Promise<boolean> {
   if (!value) return false;
   return cdp.eval<boolean>(`(() => {
     const keywords = ${JSON.stringify(keywords)};
     const val = ${JSON.stringify(value)};
+    const onlyEmpty = ${JSON.stringify(onlyEmpty)};
     const isVis = el => {
       if (!el) return false;
       const r = el.getBoundingClientRect();
@@ -470,11 +553,19 @@ async function fillInputByLabel(cdp: CdpSession, keywords: string[], value: stri
       input.dispatchEvent(new Event('change', { bubbles: true }));
       input.dispatchEvent(new Event('blur', { bubbles: true }));
     };
+    const findLabelText = input => {
+      const ph = input.getAttribute('placeholder') || '';
+      let cur = input.parentElement;
+      for (let depth = 0; cur && depth < 5; depth++, cur = cur.parentElement) {
+        const txt = (cur.innerText || '').replace(/\\s+/g, ' ').trim();
+        if (txt && txt.length <= 120) return txt + ' ' + ph;
+      }
+      return ph;
+    };
     const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea')).filter(el => isVis(el) && !el.readOnly && !el.disabled);
     for (const input of inputs) {
-      const ph = input.getAttribute('placeholder') || '';
-      const field = input.closest('.van-cell, .van-field, .tb-form-field-mobile, .form-item, label, div');
-      const labelText = (field?.innerText || '') + ' ' + ph;
+      if (onlyEmpty && String(input.value || '').trim()) continue;
+      const labelText = findLabelText(input);
       if (keywords.some(k => labelText.includes(k))) {
         input.scrollIntoView({ block: 'center', behavior: 'instant' });
         setNative(input, val);
@@ -528,49 +619,115 @@ async function fillEmptyPickersAndInputs(
   signal: AbortSignal,
   defaults: Record<string, string>,
 ): Promise<number> {
-  // 1. 先按语义填充可见空白文本输入框
   let filled = 0;
-  for (const [labelKw, val] of Object.entries(defaults)) {
-    if (val) {
-      const ok = await fillInputByLabel(cdp, [labelKw], val);
-      if (ok) filled += 1;
-    }
-  }
 
-  // 2. 尝试依次点击「请选择」类型的 Vant 选择器并点「完成 / 确定」
-  for (let round = 0; round < 6; round++) {
-    const opened = await cdp.eval<boolean>(`(() => {
+  // 支持在长表单内分段滚动扫描，确保首屏之下的必填项也能被识别并填报
+  for (let scrollPass = 0; scrollPass < 3; scrollPass++) {
+    // 1. 按语义填充空白文本输入框（不覆盖已预填值）
+    for (const [labelKw, val] of Object.entries(defaults)) {
+      if (val) {
+        const ok = await fillInputByLabel(cdp, [labelKw], val, true);
+        if (ok) filled += 1;
+      }
+    }
+
+    // 2. 兜底填充剩余带 * 标记的空白必填文本框
+    const extraFilled = await cdp.eval<number>(`(() => {
       const isVis = el => {
         if (!el) return false;
         const r = el.getBoundingClientRect();
-        return r.width > 4 && r.height > 4;
+        return r.width > 4 && r.height > 4 && r.top >= 110 && r.bottom <= window.innerHeight - 40;
       };
-      const candidates = Array.from(document.querySelectorAll('input[readonly], .van-field__control, .van-cell--clickable')).filter(isVis);
-      const emptyPicker = candidates.find(el => {
-        const val = (el.value || el.innerText || '').trim();
-        const ph = el.getAttribute?.('placeholder') || '';
-        return (!val && /请选择/.test(ph)) || /^请选择/.test(val);
-      });
-      if (!emptyPicker) return false;
-      emptyPicker.scrollIntoView({ block: 'center', behavior: 'instant' });
-      emptyPicker.click();
-      return true;
+      const setNative = (input, v) => {
+        const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(input, v);
+        else input.value = v;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        input.dispatchEvent(new Event('blur', { bubbles: true }));
+      };
+      let count = 0;
+      const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea'))
+        .filter(el => isVis(el) && !el.readOnly && !el.disabled && !String(el.value || '').trim());
+      for (const input of inputs) {
+        let cur = input.parentElement;
+        let ctx = '';
+        for (let d = 0; cur && d < 5; d++, cur = cur.parentElement) {
+          const t = (cur.innerText || '').replace(/\\s+/g, ' ').trim();
+          if (t && t.length <= 120) { ctx = t; break; }
+        }
+        const ph = input.getAttribute('placeholder') || '';
+        if (!ctx.includes('*') && !/请输入/.test(ph)) continue;
+        let fallback = '测试填写';
+        if (/手机|电话/.test(ctx)) fallback = '13800138000';
+        else if (/邮编/.test(ctx)) fallback = '200000';
+        else if (/门牌|室|号/.test(ctx)) fallback = '68号101室';
+        else if (/单位/.test(ctx)) fallback = '上海测试单位';
+        else if (/职业/.test(ctx)) fallback = '专业技术人员';
+        setNative(input, fallback);
+        count += 1;
+      }
+      return count;
     })()`);
-    if (!opened) break;
-    await sleepWithAbort(450, signal);
+    filled += extraFilled || 0;
 
-    // 若弹出级联列表，优先点第一项可选项，再点「完成 / 确定」
-    await cdp.eval(`(() => {
-      const isVis = el => el && el.getBoundingClientRect().height > 4;
-      const popup = Array.from(document.querySelectorAll('.van-popup--bottom, .van-cascader, .van-picker')).find(isVis);
-      if (!popup) return;
-      const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-picker-column__item')).find(isVis);
-      if (opt) opt.click();
-      const confirm = Array.from(popup.querySelectorAll('button, .van-picker__confirm')).find(b => isVis(b) && /完成|确定|确认/.test((b.innerText || '').trim()));
-      if (confirm) confirm.click();
+    // 3. 依次点击「请选择」类型的 Vant / 自定义下拉选择器并确认选中
+    for (let round = 0; round < 6; round++) {
+      const opened = await cdp.eval<boolean>(`(() => {
+        const isVis = el => {
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 4 && r.height > 4 && r.top >= 110 && r.bottom <= window.innerHeight - 40;
+        };
+        const candidates = Array.from(document.querySelectorAll('input[readonly], .van-field__control, .van-cell--clickable, span, div')).filter(el => {
+          if (!isVis(el)) return false;
+          if (el.tagName !== 'INPUT' && el.children.length > 2) return false;
+          const val = (el.value || el.innerText || '').trim();
+          const ph = el.getAttribute?.('placeholder') || '';
+          return (!val && /请选择/.test(ph)) || /^请选择$/.test(val);
+        });
+        const emptyPicker = candidates[0];
+        if (!emptyPicker) return false;
+        const clickTarget = emptyPicker.closest('.van-cell, .van-field, [role="button"]') || emptyPicker;
+        clickTarget.scrollIntoView({ block: 'center', behavior: 'instant' });
+        clickTarget.click();
+        return true;
+      })()`);
+      if (!opened) break;
+      await sleepWithAbort(450, signal);
+
+      await cdp.eval(`(() => {
+        const isVis = el => el && el.getBoundingClientRect().height > 4;
+        const popup = Array.from(document.querySelectorAll('.van-popup--bottom, .van-cascader, .van-picker, .van-action-sheet')).find(isVis);
+        if (!popup) return;
+        const confirm = Array.from(popup.querySelectorAll('button, .van-picker__confirm')).find(b => isVis(b) && /完成|确定|确认/.test((b.innerText || '').trim()));
+        if (confirm) {
+          confirm.click();
+          return;
+        }
+        const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-action-sheet__item, .van-picker-column__item, .van-cell, li')).find(isVis);
+        if (opt) opt.click();
+      })()`);
+      filled += 1;
+      await sleepWithAbort(350, signal);
+    }
+
+    // 4. 向下滚动表单容器检查下一屏，如已到底则结束
+    const scrolled = await cdp.eval<boolean>(`(() => {
+      const scrollables = Array.from(document.querySelectorAll('div, main, section')).filter(el => {
+        const s = getComputedStyle(el);
+        return (s.overflowY === 'auto' || s.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 40 && el.clientHeight > 240;
+      });
+      const target = scrollables.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement || document.documentElement;
+      if (!target) return false;
+      const before = target.scrollTop;
+      if (before + target.clientHeight >= target.scrollHeight - 16) return false;
+      target.scrollTop = before + Math.round(target.clientHeight * 0.72);
+      return target.scrollTop > before + 10;
     })()`);
-    filled += 1;
-    await sleepWithAbort(350, signal);
+    if (!scrolled) break;
+    await sleepWithAbort(260, signal);
   }
   return filled;
 }
@@ -836,7 +993,10 @@ export async function runMotherFormStateMachine(options: {
         continue;
       }
 
-      await fillEmptyPickersAndInputs(cdp, signal, defaults);
+      const filledCount = await fillEmptyPickersAndInputs(cdp, signal, defaults);
+      if (filledCount > 0) {
+        pageRetries.set(state.pageId, 1);
+      }
       if (state.pageId === 'form-tab4') {
         await clickButtonByText(cdp, ['核对银行账号']);
         await sleepWithAbort(900, signal);
@@ -845,8 +1005,14 @@ export async function runMotherFormStateMachine(options: {
         await checkVisibleAgreements(cdp);
       }
       const nextClicked = await clickButtonByText(cdp, ['下一步']);
-      onLog('info', `[${state.pageTitle}] 自动填报完成${nextClicked ? '，点击下一步' : ''}`);
-      await emitProgress(cdp, state.pageId, state.pageTitle, nextClicked ? '填报完成，进入下一页' : '正在处理本页表单', onProgress);
+      onLog('info', `[${state.pageTitle}] 已补全 ${filledCount} 项空白字段${nextClicked ? '，点击下一步' : ''}`);
+      await emitProgress(
+        cdp,
+        state.pageId,
+        state.pageTitle,
+        nextClicked ? `已填报 ${filledCount} 项并点击「下一步」` : `已处理 ${filledCount} 项表单字段`,
+        onProgress,
+      );
       await sleepWithAbort(1200, signal);
       continue;
     }
