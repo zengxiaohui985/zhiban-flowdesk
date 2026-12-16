@@ -827,8 +827,14 @@ export function createBirthE2eRunner(options: {
             break;
           }
         }
-        updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'pass', detail: run.applyNo ? `applyNo=${run.applyNo}` : '母亲提交流程已执行' });
-        updateStage(run, 'mother_submit', { status: 'pass', durationMs: Date.now() - tSub, summary: run.applyNo ? `已生成办件 ${run.applyNo}` : '母亲填报状态机完成' });
+        if (run.env !== 'production' && !saveHit && !run.applyNo) {
+          const msg = '母亲填报未捕获到 saveBornData 200 且未回查到新办件编码，判定为提交未成功，已熔断';
+          updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'fail', detail: msg });
+          updateStage(run, 'mother_submit', { status: 'fail', durationMs: Date.now() - tSub, summary: msg });
+          throw new Error(msg);
+        }
+        updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'pass', detail: run.applyNo ? `applyNo=${run.applyNo}` : 'saveBornData HTTP 200' });
+        updateStage(run, 'mother_submit', { status: 'pass', durationMs: Date.now() - tSub, summary: run.applyNo ? `已生成办件 ${run.applyNo}` : '母亲填报提交成功' });
       }
 
       // Stage 4: 父亲签章（状态机驱动）
@@ -990,6 +996,21 @@ export function createBirthE2eRunner(options: {
             if (st.status === 'running') {
               st.status = aborted ? 'skip' : 'fail';
               st.summary = run.failSummary;
+              let markedSub = false;
+              for (const sub of st.steps) {
+                if (sub.status === 'running') {
+                  sub.status = aborted ? 'skip' : 'fail';
+                  sub.detail = run.failSummary;
+                  markedSub = true;
+                }
+              }
+              if (!markedSub && !aborted) {
+                const pendingSub = st.steps.find(sub => sub.status === 'pending');
+                if (pendingSub) {
+                  pendingSub.status = 'fail';
+                  pendingSub.detail = run.failSummary;
+                }
+              }
             }
           }
           pushLog(run, aborted ? 'warn' : 'error', aborted ? '任务已手动终止' : `执行失败：${message}`);

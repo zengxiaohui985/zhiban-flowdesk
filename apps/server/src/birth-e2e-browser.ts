@@ -384,6 +384,20 @@ export async function detectPageState(cdp: CdpSession): Promise<DetectedPageStat
   return state || { pageId: 'unknown', pageTitle: '页面加载中', url: '', hasDialog: false, dialogText: '', hasCanvas: false };
 }
 
+const ERROR_DIALOG_RE = /抱歉|加载失败|请求失败|提交失败|操作失败|失败|异常|错误|拦截|不可办理|不符合|校验未通过|系统繁忙|网络繁忙|请稍后再试|线上帮办|重复提交|无法办理/;
+const SUCCESS_DIALOG_RE = /签章成功|签署成功|提交成功|申报成功|授权成功|核验通过/;
+
+export function isErrorDialogText(text?: string): boolean {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  if (SUCCESS_DIALOG_RE.test(clean)) return false;
+  return ERROR_DIALOG_RE.test(clean);
+}
+
+function formatDialogText(text?: string): string {
+  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+}
+
 async function dismissInfoDialogs(cdp: CdpSession): Promise<string | null> {
   return cdp.eval<string | null>(`(() => {
     const isVis = el => {
@@ -393,6 +407,10 @@ async function dismissInfoDialogs(cdp: CdpSession): Promise<string | null> {
     };
     const dialog = Array.from(document.querySelectorAll('.van-dialog, .van-popup--center, [role="dialog"]')).find(isVis);
     if (!dialog) return null;
+    const text = (dialog.innerText || '').replace(/\s+/g, ' ').trim();
+    if (/抱歉|加载失败|失败|异常|错误|拦截|不可办理|不符合|校验未通过|系统繁忙|请稍后再试|线上帮办/.test(text) && !/成功|通过/.test(text)) {
+      return null;
+    }
     const btns = Array.from(dialog.querySelectorAll('button, .van-dialog__confirm, .van-button')).filter(isVis);
     const target = btns.find(b => /^(确定|我知道了|我已知悉|同意|关闭|好的|确认)$/.test((b.innerText || '').trim()));
     if (target) {
@@ -612,9 +630,15 @@ export async function runFatherAuthStateMachine(options: {
   await navigateAndWait(cdp, explainUrl, signal, 1800);
   await emitProgress(cdp, 'explain', '事项说明（父亲授权）', '已打开事项说明页', onProgress);
 
+  let submittedAuth = false;
   for (let tick = 0; tick < 10; tick++) {
     const state = await detectPageState(cdp);
     if (state.hasDialog) {
+      if (isErrorDialogText(state.dialogText)) {
+        const dlg = formatDialogText(state.dialogText);
+        await emitProgress(cdp, state.pageId, state.pageTitle, `错误弹窗熔断：${dlg}`, onProgress);
+        throw new Error(`[${state.pageTitle}] 页面弹出异常提示：「${dlg}」`);
+      }
       const dismissed = await dismissInfoDialogs(cdp);
       if (dismissed) {
         await emitProgress(cdp, state.pageId, state.pageTitle, `自动关闭提示弹窗（${dismissed}）`, onProgress);
@@ -633,18 +657,21 @@ export async function runFatherAuthStateMachine(options: {
       await fillInputByLabel(cdp, ['身份证', '证件号码'], pair.motherIdCard);
       await checkVisibleAgreements(cdp);
       await sleepWithAbort(500, signal);
-      await clickButtonByText(cdp, ['下一步', '确认授权']);
+      const clicked = await clickButtonByText(cdp, ['下一步', '确认授权']);
+      if (clicked) submittedAuth = true;
       await emitProgress(cdp, 'accredit', '父亲授权页', `已填写母亲信息（${motherName}）并提交授权`, onProgress);
       await sleepWithAbort(1600, signal);
       continue;
     }
-    // 已离开 accredit 进入后续确认页即认为父亲授权成功
-    if (state.pageId !== 'unknown') {
+    if (submittedAuth && state.pageId !== 'unknown') {
       await emitProgress(cdp, state.pageId, state.pageTitle, '父亲授权确认完成', onProgress);
       return;
     }
     await sleepWithAbort(800, signal);
   }
+  const last = await detectPageState(cdp);
+  await emitProgress(cdp, last.pageId, last.pageTitle, '父亲授权超时未完成，已熔断', onProgress);
+  throw new Error(`[父亲授权] 超时未进入授权完成态（当前停留：${last.pageTitle} / ${last.pageId}）`);
 }
 
 export async function runMotherFormStateMachine(options: {
@@ -684,6 +711,13 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.hasDialog) {
+      if (isErrorDialogText(state.dialogText)) {
+        const dlg = formatDialogText(state.dialogText);
+        const msg = `[${state.pageTitle}] 页面弹出异常提示：「${dlg}」`;
+        onLog('warn', msg);
+        await emitProgress(cdp, state.pageId, state.pageTitle, `错误弹窗熔断：${dlg}`, onProgress);
+        throw new Error(msg);
+      }
       const dismissed = await dismissInfoDialogs(cdp);
       if (dismissed) {
         onLog('info', `[${state.pageTitle}] 自动关闭提示弹窗：${dismissed}`);
@@ -694,10 +728,10 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (retries > 4 && state.pageId !== 'unknown') {
-      const msg = `在「${state.pageTitle}」(${state.pageId}) 停留超过 4 轮，可能存在必填项未通过或业务拦截`;
+      const msg = `在「${state.pageTitle}」(${state.pageId}) 连续 4 轮未推进，可能存在必填项未通过或页面卡住，已熔断`;
       onLog('warn', msg);
       await emitProgress(cdp, state.pageId, state.pageTitle, msg, onProgress);
-      return;
+      throw new Error(msg);
     }
 
     if (state.pageId === 'explain') {
@@ -831,6 +865,12 @@ export async function runMotherFormStateMachine(options: {
 
     await sleepWithAbort(800, signal);
   }
+
+  const last = await detectPageState(cdp);
+  if (isSaveHit() || last.pageId === 'success') return;
+  const msg = `[母亲填报] 超过最大步数仍未到达提交成功页（当前停留：${last.pageTitle} / ${last.pageId}），已熔断`;
+  await emitProgress(cdp, last.pageId, last.pageTitle, msg, onProgress);
+  throw new Error(msg);
 }
 
 export async function runFatherSignStateMachine(options: {
@@ -844,13 +884,29 @@ export async function runFatherSignStateMachine(options: {
   await navigateAndWait(cdp, explainUrl, signal, 1800);
   await emitProgress(cdp, 'explain', '事项说明（父亲签章）', '已打开签章入口页', onProgress);
 
+  const pageRetries = new Map<string, number>();
   for (let tick = 0; tick < 15; tick++) {
     const state = await detectPageState(cdp);
+    if (state.hasDialog && isErrorDialogText(state.dialogText)) {
+      const dlg = formatDialogText(state.dialogText);
+      const msg = `[${state.pageTitle}] 页面弹出异常提示：「${dlg}」`;
+      onLog('warn', msg);
+      await emitProgress(cdp, state.pageId, state.pageTitle, `错误弹窗熔断：${dlg}`, onProgress);
+      throw new Error(msg);
+    }
     if (state.pageId === 'sign-success') {
       await dismissInfoDialogs(cdp);
       onLog('info', '[父亲签章] 签章成功弹窗已确认');
       await emitProgress(cdp, 'sign-success', '签章成功', '父亲签章闭环完成', onProgress);
       return;
+    }
+    const retries = (pageRetries.get(state.pageId) || 0) + 1;
+    pageRetries.set(state.pageId, retries);
+    if (retries > 4 && state.pageId !== 'unknown') {
+      const msg = `[父亲签章] 在「${state.pageTitle}」(${state.pageId}) 停留超过 4 轮未推进，已熔断`;
+      onLog('warn', msg);
+      await emitProgress(cdp, state.pageId, state.pageTitle, msg, onProgress);
+      throw new Error(msg);
     }
     if (state.pageId === 'explain') {
       await clickButtonByText(cdp, ['签章办件']);
@@ -862,9 +918,10 @@ export async function runFatherSignStateMachine(options: {
     if (state.pageId === 'book-list') {
       const clicked = await clickButtonByText(cdp, ['去签名', '去签章']);
       if (!clicked) {
-        onLog('warn', '[待签章办件列表] 未发现待签办件「去签名」按钮');
-        await emitProgress(cdp, 'book-list', '待签章办件列表', '未发现待签办件', onProgress);
-        return;
+        const msg = '[待签章办件列表] 未发现待签办件「去签名」按钮，已熔断';
+        onLog('warn', msg);
+        await emitProgress(cdp, 'book-list', '待签章办件列表', msg, onProgress);
+        throw new Error(msg);
       }
       onLog('info', `[待签章办件列表] 点击「${clicked}」`);
       await emitProgress(cdp, 'book-list', '待签章办件列表', `点击「${clicked}」进入签章`, onProgress);
@@ -889,4 +946,8 @@ export async function runFatherSignStateMachine(options: {
     }
     await sleepWithAbort(800, signal);
   }
+  const last = await detectPageState(cdp);
+  const msg = `[父亲签章] 未到达「签章成功」页面（当前停留：${last.pageTitle} / ${last.pageId}），已熔断`;
+  await emitProgress(cdp, last.pageId, last.pageTitle, msg, onProgress);
+  throw new Error(msg);
 }

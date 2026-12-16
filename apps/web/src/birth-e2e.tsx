@@ -3,17 +3,14 @@ import {
   ArrowLeftOutlined,
   CheckCircleFilled,
   CloseCircleFilled,
-  CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
-  ExclamationCircleFilled,
   LoadingOutlined,
   MinusCircleOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
-  RightOutlined,
   SafetyOutlined,
   SettingOutlined,
   StopOutlined,
@@ -96,7 +93,22 @@ function RunStatusTag({ status }: { status: BirthE2eRun['status'] }) {
   if (status === 'running') return <Tag color="processing" icon={<LoadingOutlined />}>执行中</Tag>;
   if (status === 'pass') return <Tag color="success">通过</Tag>;
   if (status === 'aborted') return <Tag color="default">已终止</Tag>;
-  return <Tag color="error">失败</Tag>;
+  return <Tag color="error">失败已熔断</Tag>;
+}
+
+function StageStatusTag({ status }: { status: BirthE2eStepStatus }) {
+  if (status === 'running') return <Tag color="processing">执行中</Tag>;
+  if (status === 'pass') return <Tag color="success">已通过</Tag>;
+  if (status === 'fail') return <Tag color="error">已熔断失败</Tag>;
+  if (status === 'skip') return <Tag color="default">已跳过</Tag>;
+  return <Tag color="default">待执行</Tag>;
+}
+
+function pickFocusStageKey(run: BirthE2eRun): BirthE2eStage['key'] {
+  const active = run.stages.find(s => s.status === 'fail' || s.status === 'running');
+  if (active) return active.key;
+  const lastDone = [...run.stages].reverse().find(s => s.status === 'pass');
+  return lastDone?.key || run.stages[0]?.key || 'precheck';
 }
 
 export function BirthE2ePage({
@@ -116,15 +128,14 @@ export function BirthE2ePage({
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
   const [inspectedRun, setInspectedRun] = useState<BirthE2eRun | null>(null);
-  const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
+  const [selectedStageKey, setSelectedStageKey] = useState<BirthE2eStage['key']>('precheck');
+  const [manualStagePinned, setManualStagePinned] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState('');
 
   // Drawers & modals
   const [configOpen, setConfigOpen] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(false);
-  const [logFilter, setLogFilter] = useState<'all' | 'warn'>('all');
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [editingPair, setEditingPair] = useState<BirthE2ePair | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
@@ -145,7 +156,11 @@ export function BirthE2ePage({
       if (data.activeRunId) {
         setInspectedRunId(data.activeRunId);
         const found = data.runs.find(r => r.id === data.activeRunId) || null;
-        if (found) setInspectedRun(found);
+        if (found) {
+          setInspectedRun(found);
+          setSelectedStageKey(pickFocusStageKey(found));
+          setManualStagePinned(false);
+        }
       }
     } catch (err) {
       setError(errorMessage(err));
@@ -198,18 +213,13 @@ export function BirthE2ePage({
     };
   }, [activeRunId, inspectedRunId, inspectedRun?.status]);
 
-  // Auto-collapse passed stages and auto-expand running/failed stages when inspectedRun changes
+  // Auto-follow the active / failed stage unless user clicked a specific stage manually
   useEffect(() => {
     if (!inspectedRun) return;
-    setExpandedStages(prev => {
-      const next: Record<string, boolean> = { ...prev };
-      for (const st of inspectedRun.stages) {
-        if (st.status === 'running' || st.status === 'fail') next[st.key] = true;
-        else if (st.status === 'pass' && !(st.key in prev)) next[st.key] = false;
-      }
-      return next;
-    });
-  }, [inspectedRun?.id, inspectedRun?.stages.map(s => `${s.key}:${s.status}`).join(',')]);
+    if (!manualStagePinned || inspectedRun.status === 'fail') {
+      setSelectedStageKey(pickFocusStageKey(inspectedRun));
+    }
+  }, [inspectedRun?.id, inspectedRun?.status, inspectedRun?.stages.map(s => `${s.key}:${s.status}`).join(','), manualStagePinned]);
 
   const isRunning = Boolean(activeRunId);
   const selectedPair = useMemo(() => pairs.find(p => p.id === selectedPairId) || null, [pairs, selectedPairId]);
@@ -237,7 +247,8 @@ export function BirthE2ePage({
       setActiveRunId(run.id);
       setInspectedRunId(run.id);
       setInspectedRun(run);
-      setExpandedStages({});
+      setSelectedStageKey(pickFocusStageKey(run));
+      setManualStagePinned(false);
     } catch (err) {
       message.error(errorMessage(err));
     } finally {
@@ -281,10 +292,12 @@ export function BirthE2ePage({
   async function openRunDetail(run: BirthE2eRun) {
     setInspectedRunId(run.id);
     setInspectedRun(run);
-    setExpandedStages({});
+    setSelectedStageKey(pickFocusStageKey(run));
+    setManualStagePinned(false);
     try {
       const full = await api<BirthE2eRun>(`/birth-e2e/runs/${run.id}`);
       setInspectedRun(full);
+      setSelectedStageKey(pickFocusStageKey(full));
     } catch {
       // keep cached row
     }
@@ -388,11 +401,18 @@ export function BirthE2ePage({
     onNavigate(target);
   }
 
-  const filteredLogs = useMemo(() => {
-    const list = inspectedRun?.logs || [];
-    if (logFilter === 'warn') return list.filter(l => l.level === 'warn' || l.level === 'error');
-    return list;
-  }, [inspectedRun?.logs, logFilter]);
+  const focusedStage = useMemo(() => {
+    if (!inspectedRun) return null;
+    return inspectedRun.stages.find(s => s.key === selectedStageKey) || inspectedRun.stages[0] || null;
+  }, [inspectedRun, selectedStageKey]);
+
+  const focusedStageIndex = useMemo(() => {
+    if (!inspectedRun || !focusedStage) return 1;
+    const idx = inspectedRun.stages.findIndex(s => s.key === focusedStage.key);
+    return idx >= 0 ? idx + 1 : 1;
+  }, [inspectedRun, focusedStage]);
+
+  const showPhonePreview = Boolean(inspectedRun && (inspectedRun.mode !== 'fast' || Boolean(inspectedRun.frameSeq)));
 
   return (
     <>
@@ -517,7 +537,7 @@ export function BirthE2ePage({
         </div>
       </div>
 
-      {/* Layer 2: 动态聚焦工作区 */}
+      {/* Layer 2: 列表态 / 聚焦执行态 */}
       {!inspectedRun ? (
         <Section
           title={
@@ -649,10 +669,11 @@ export function BirthE2ePage({
         </Section>
       ) : (
         <div className="e2e-focus-wrap">
-          {/* 顶部结果与动作栏 */}
+          {/* 单行极简顶栏（无冗余快照卡、无原始日志入口） */}
           <div className="e2e-focus-header">
-            <Space wrap size={10}>
+            <Space wrap size={8}>
               <Button
+                size="small"
                 icon={<ArrowLeftOutlined aria-hidden />}
                 onClick={() => {
                   setInspectedRunId(null);
@@ -663,106 +684,187 @@ export function BirthE2ePage({
               </Button>
               <RunStatusTag status={inspectedRun.status} />
               <Tag color={inspectedRun.env === 'production' ? 'green' : 'blue'}>
-                {inspectedRun.env === 'production' ? '生产环境' : '测试环境'}
+                {inspectedRun.env === 'production' ? '生产' : '测试'}
               </Tag>
               <Tag color={MODE_COLORS[inspectedRun.mode]}>{MODE_LABELS[inspectedRun.mode]}</Tag>
-              <span style={{ fontWeight: 500 }}>{inspectedRun.pairName}</span>
+              <span style={{ fontWeight: 550 }}>{inspectedRun.pairName}</span>
+              <span className="muted" style={{ fontSize: 12.5 }}>
+                {cleanAccountName(inspectedRun.motherName)} / {cleanAccountName(inspectedRun.fatherName)}
+              </span>
+              {inspectedRun.applyNo && (
+                <Tooltip title="点击复制办件编码">
+                  <button
+                    type="button"
+                    className="e2e-apply-chip mono"
+                    onClick={() => copyText(inspectedRun.applyNo, '办件编码')}
+                  >
+                    {inspectedRun.applyNo}
+                    <CopyOutlined style={{ fontSize: 11 }} />
+                  </button>
+                </Tooltip>
+              )}
               <span className="mono muted">{formatDuration(inspectedRun.durationMs)}</span>
             </Space>
-            <Space wrap size={8}>
-              {inspectedRun.applyNo && (
-                <>
-                  <Button size="small" onClick={() => handoffTo('cases', inspectedRun.applyNo)}>
-                    查办件详情
+            {inspectedRun.applyNo && (
+              <Space wrap size={6}>
+                <Button size="small" onClick={() => handoffTo('cases', inspectedRun.applyNo)}>
+                  查办件
+                </Button>
+                <Button size="small" onClick={() => handoffTo('birth-compare', inspectedRun.applyNo)}>
+                  去比对
+                </Button>
+                {inspectedRun.env === 'test' && (
+                  <Button size="small" onClick={() => handoffTo('birth-complete', inspectedRun.applyNo)}>
+                    模拟办结
                   </Button>
-                  <Button size="small" onClick={() => handoffTo('birth-compare', inspectedRun.applyNo)}>
-                    去办件比对
-                  </Button>
-                  {inspectedRun.env === 'test' && (
-                    <Button size="small" onClick={() => handoffTo('birth-complete', inspectedRun.applyNo)}>
-                      模拟办结
-                    </Button>
-                  )}
-                </>
-              )}
-              <Button size="small" icon={<CodeOutlined aria-hidden />} onClick={() => setLogsOpen(true)}>
-                原始日志 ({inspectedRun.logs.length})
-              </Button>
-            </Space>
+                )}
+              </Space>
+            )}
           </div>
 
-          {/* 4 步宏观进度条 */}
-          <div className="e2e-stepper">
-            {inspectedRun.stages.map((stage, idx) => (
-              <button
-                key={stage.key}
-                type="button"
-                className={`e2e-step-node is-${stage.status}`}
-                onClick={() => setExpandedStages(old => ({ ...old, [stage.key]: !old[stage.key] }))}
-              >
-                <div className="e2e-step-head">
-                  <StepIcon status={stage.status} />
-                  <span className="e2e-step-index">0{idx + 1}</span>
-                  <strong>{stage.title}</strong>
-                </div>
-                <div className="e2e-step-summary">{stage.summary || (stage.status === 'skip' ? '已跳过' : '等待执行')}</div>
-              </button>
-            ))}
-          </div>
-
-          {/* 2 栏聚焦区：左侧可折叠阶段详情，右侧诊断与产出快照 */}
-          <div className="e2e-focus-grid">
-            <div className="e2e-accordion">
-              {inspectedRun.stages.map((stage: BirthE2eStage) => {
-                const open = expandedStages[stage.key] ?? (stage.status === 'running' || stage.status === 'fail');
-                return (
-                  <div key={stage.key} className={`e2e-stage-card is-${stage.status}`}>
+          {/* 核心双栏：左侧（顶部阶段节点 + 当前阶段垂直子节点流）与右侧（实时手机预览屏）同一层级对齐 */}
+          <div className={`e2e-workspace-grid ${showPhonePreview ? '' : 'is-single'}`}>
+            <div className="e2e-left-col">
+              {/* 顶部 4 阶段节点条（与右侧预览屏顶部齐平） */}
+              <div className="e2e-stage-bar">
+                {inspectedRun.stages.map((stage, idx) => {
+                  const isSelected = focusedStage?.key === stage.key;
+                  return (
                     <button
+                      key={stage.key}
                       type="button"
-                      className="e2e-stage-trigger"
-                      onClick={() => setExpandedStages(old => ({ ...old, [stage.key]: !open }))}
+                      className={`e2e-stage-tab is-${stage.status} ${isSelected ? 'is-selected' : ''}`}
+                      onClick={() => {
+                        setSelectedStageKey(stage.key);
+                        setManualStagePinned(true);
+                      }}
                     >
-                      <Space size={8}>
-                        <RightOutlined className={`e2e-chevron ${open ? 'is-open' : ''}`} />
-                        <StepIcon status={stage.status} />
-                        <strong>{stage.title}</strong>
-                        {stage.summary && <span className="muted">{stage.summary}</span>}
-                      </Space>
-                      <span className="mono muted">{formatDuration(stage.durationMs)}</span>
+                      <div className="e2e-stage-tab-top">
+                        <div className="e2e-stage-tab-left">
+                          <StepIcon status={stage.status} />
+                          <span className="e2e-step-index">0{idx + 1}</span>
+                          <strong className="e2e-stage-tab-name">{stage.title}</strong>
+                        </div>
+                        {stage.durationMs != null && (
+                          <span className="e2e-stage-tab-dur mono">{formatDuration(stage.durationMs)}</span>
+                        )}
+                      </div>
+                      <div className="e2e-stage-tab-sub">
+                        {stage.summary || (stage.status === 'skip' ? '已跳过' : '等待执行')}
+                      </div>
                     </button>
-                    {open && (
-                      <div className="e2e-substeps">
-                        {stage.status === 'running' && inspectedRun.currentPageTitle && (
-                          <div className="e2e-live-banner">
-                            <span className="e2e-live-dot is-running" />
-                            <span className="e2e-live-page">{inspectedRun.currentPageTitle}</span>
-                            {inspectedRun.currentAction && (
-                              <span className="muted e2e-live-action">{inspectedRun.currentAction}</span>
+                  );
+                })}
+              </div>
+
+              {/* 左侧只展示当前聚焦阶段的从上到下垂直子节点流 */}
+              {focusedStage && (
+                <section className="e2e-focus-stage-card">
+                  <div className="e2e-focus-stage-head">
+                    <Space size={8}>
+                      <StepIcon status={focusedStage.status} />
+                      <h2 className="e2e-focus-stage-title">
+                        0{focusedStageIndex} · {focusedStage.title}
+                      </h2>
+                      <StageStatusTag status={focusedStage.status} />
+                    </Space>
+                    <span className="mono muted">{formatDuration(focusedStage.durationMs)}</span>
+                  </div>
+
+                  <div className="e2e-vflow">
+                    {focusedStage.steps.map((sub, idx) => {
+                      const isLiveStep = sub.status === 'running' && inspectedRun.currentPageTitle;
+                      const isFailedStep = sub.status === 'fail';
+                      return (
+                        <div key={sub.id} className={`e2e-vnode is-${sub.status}`}>
+                          <div className="e2e-vnode-rail">
+                            <div className={`e2e-vnode-marker is-${sub.status}`}>
+                              {sub.status === 'pass' ? (
+                                '✓'
+                              ) : sub.status === 'fail' ? (
+                                '✕'
+                              ) : sub.status === 'running' ? (
+                                <LoadingOutlined style={{ fontSize: 12 }} />
+                              ) : sub.status === 'skip' ? (
+                                '–'
+                              ) : (
+                                idx + 1
+                              )}
+                            </div>
+                            <div className="e2e-vnode-line" />
+                          </div>
+
+                          <div className={`e2e-vnode-card is-${sub.status}`}>
+                            <div className="e2e-vnode-head">
+                              <div className="e2e-vnode-title-wrap">
+                                <span className="e2e-vnode-title">{sub.title}</span>
+                                {sub.endpoint && <code className="e2e-endpoint mono">{sub.endpoint}</code>}
+                              </div>
+                              {sub.durationMs != null && (
+                                <span className="mono muted" style={{ fontSize: 12 }}>
+                                  {formatDuration(sub.durationMs)}
+                                </span>
+                              )}
+                            </div>
+
+                            {sub.detail && !isFailedStep && (
+                              <div className="e2e-vnode-detail">{sub.detail}</div>
+                            )}
+
+                            {isLiveStep && (
+                              <div className="e2e-live-banner">
+                                <span className="e2e-live-dot is-running" />
+                                <span className="e2e-live-page">{inspectedRun.currentPageTitle}</span>
+                                {inspectedRun.currentAction && (
+                                  <span className="muted e2e-live-action">{inspectedRun.currentAction}</span>
+                                )}
+                              </div>
+                            )}
+
+                            {isFailedStep && (
+                              <div className="e2e-vnode-error-box">
+                                <div className="e2e-vnode-error-title">
+                                  {inspectedRun.diagnosis?.title || '节点执行异常，流程已熔断'}
+                                </div>
+                                <div className="e2e-vnode-error-desc">
+                                  {sub.detail || inspectedRun.failSummary || inspectedRun.diagnosis?.detail}
+                                </div>
+                                {inspectedRun.diagnosis?.suggestion && (
+                                  <div className="e2e-vnode-error-tip">{inspectedRun.diagnosis.suggestion}</div>
+                                )}
+                                <div className="e2e-vnode-error-actions">
+                                  <Button
+                                    size="small"
+                                    icon={<CopyOutlined aria-hidden />}
+                                    onClick={() =>
+                                      copyText(
+                                        [
+                                          `阶段：${focusedStage.title}`,
+                                          `节点：${sub.title}`,
+                                          `页面：${inspectedRun.currentPageTitle || '—'} (${inspectedRun.currentPageId || '—'})`,
+                                          `错误：${sub.detail || inspectedRun.failSummary || '—'}`,
+                                        ].join('\n'),
+                                        '错误现场',
+                                      )
+                                    }
+                                  >
+                                    复制错误现场
+                                  </Button>
+                                </div>
+                              </div>
                             )}
                           </div>
-                        )}
-                        {stage.steps.map(sub => (
-                          <div key={sub.id} className={`e2e-substep is-${sub.status}`}>
-                            <div className="e2e-substep-main">
-                              <StepIcon status={sub.status} />
-                              <span>{sub.title}</span>
-                              {sub.endpoint && <code className="e2e-endpoint mono">{sub.endpoint}</code>}
-                            </div>
-                            <div className="e2e-substep-meta">
-                              {sub.detail && <span className="muted">{sub.detail}</span>}
-                              {sub.durationMs != null && <span className="mono muted">{formatDuration(sub.durationMs)}</span>}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
+                </section>
+              )}
             </div>
 
-            <aside className="e2e-side-panel">
-              {(inspectedRun.mode !== 'fast' || Boolean(inspectedRun.frameSeq)) && (
+            {/* 右侧：实时手机预览屏（与左侧顶部阶段节点同一层级） */}
+            {showPhonePreview && (
+              <aside className="e2e-preview-col">
                 <div className="e2e-phone-card">
                   <div className="e2e-phone-head">
                     <span className={`e2e-live-dot is-${inspectedRun.status}`} />
@@ -795,78 +897,12 @@ export function BirthE2ePage({
                       </div>
                     )}
                   </div>
-                  <div className="e2e-phone-foot">
+                  <div className={`e2e-phone-foot ${inspectedRun.status === 'fail' ? 'is-fail' : ''}`}>
                     {inspectedRun.currentAction || (inspectedRun.status === 'running' ? '等待页面状态机推进…' : '执行已结束')}
                   </div>
                 </div>
-              )}
-
-              {inspectedRun.diagnosis ? (
-                <Alert
-                  showIcon
-                  type={inspectedRun.diagnosis.level}
-                  icon={
-                    inspectedRun.diagnosis.level === 'error' ? (
-                      <ExclamationCircleFilled />
-                    ) : undefined
-                  }
-                  title={inspectedRun.diagnosis.title}
-                  description={
-                    <div className="e2e-diag-body">
-                      <p>{inspectedRun.diagnosis.detail}</p>
-                      <div className="e2e-diag-tip">{inspectedRun.diagnosis.suggestion}</div>
-                    </div>
-                  }
-                />
-              ) : (
-                <Alert
-                  showIcon
-                  type="info"
-                  title="正在实时推进测试链路"
-                  description="已通过的阶段会自动折叠收起，当前正在执行或出现异常的节点将保持展开。"
-                />
-              )}
-
-              <div className="e2e-meta-card">
-                <div className="e2e-meta-title">本次执行快照</div>
-                <div className="e2e-meta-row">
-                  <span className="muted">办件编码</span>
-                  {inspectedRun.applyNo ? (
-                    <Space size={4}>
-                      <span className="mono" style={{ fontWeight: 600 }}>{inspectedRun.applyNo}</span>
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<CopyOutlined aria-hidden />}
-                        onClick={() => copyText(inspectedRun.applyNo, '办件编码')}
-                      />
-                    </Space>
-                  ) : (
-                    <span className="muted">暂未生成</span>
-                  )}
-                </div>
-                {inspectedRun.gjbm && (
-                  <div className="e2e-meta-row">
-                    <span className="muted">唯一 gjbm</span>
-                    <span className="mono">{inspectedRun.gjbm}</span>
-                  </div>
-                )}
-                <div className="e2e-meta-row">
-                  <span className="muted">母亲账号</span>
-                  <span>
-                    {inspectedRun.motherName} <span className="mono muted">({inspectedRun.motherUserId})</span>
-                  </span>
-                </div>
-                <div className="e2e-meta-row">
-                  <span className="muted">父亲姓名</span>
-                  <span>{inspectedRun.fatherName}</span>
-                </div>
-                <div className="e2e-meta-row">
-                  <span className="muted">开始时间</span>
-                  <span className="mono">{formatTime(inspectedRun.startedAt)}</span>
-                </div>
-              </div>
-            </aside>
+              </aside>
+            )}
           </div>
         </div>
       )}
@@ -979,52 +1015,6 @@ export function BirthE2ePage({
             </span>
           </Space>
         </Form>
-      </Drawer>
-
-      {/* 原始日志 Drawer */}
-      <Drawer
-        title="原始执行日志"
-        open={logsOpen}
-        width={680}
-        onClose={() => setLogsOpen(false)}
-        extra={
-          <Space>
-            <Segmented
-              size="small"
-              value={logFilter}
-              onChange={v => setLogFilter(v as 'all' | 'warn')}
-              options={[
-                { label: '全部', value: 'all' },
-                { label: '仅告警/错误', value: 'warn' },
-              ]}
-            />
-            <Button
-              size="small"
-              icon={<CopyOutlined aria-hidden />}
-              onClick={() =>
-                copyText(
-                  filteredLogs.map(l => `[${formatTime(l.ts)}] [${l.level.toUpperCase()}] ${l.message}`).join('\n'),
-                  '原始日志',
-                )
-              }
-            >
-              复制
-            </Button>
-          </Space>
-        }
-      >
-        {filteredLogs.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无日志" />
-        ) : (
-          <div className="e2e-log-stream mono">
-            {filteredLogs.map((entry, idx) => (
-              <div key={`${entry.ts}-${idx}`} className={`e2e-log-line is-${entry.level}`}>
-                <span className="e2e-log-ts">{formatTime(entry.ts)}</span>
-                <span className="e2e-log-msg">{entry.message}</span>
-              </div>
-            ))}
-          </div>
-        )}
       </Drawer>
 
       {/* 测试账号对管理 Modal */}
