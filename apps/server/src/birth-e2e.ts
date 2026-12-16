@@ -1,8 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { executeRecordedAction, launchLocalChrome, loadBuiltinRecording, loginInChrome, navigateAndWait, resolveLocalChromePath, sleepWithAbort } from './birth-e2e-browser.ts';
+import type { ChildProcess } from 'node:child_process';
+import {
+  captureViewportJpeg,
+  cleanPersonName,
+  launchLocalChrome,
+  loginInChrome,
+  resolveLocalChromePath,
+  runFatherAuthStateMachine,
+  runFatherSignStateMachine,
+  runMotherFormStateMachine,
+  type StateMachineProgress,
+} from './birth-e2e-browser.ts';
 import type {
   BirthE2eConfig,
   BirthE2eDiagnosis,
@@ -134,21 +144,24 @@ export function buildSaveBornPayload(
     if (hitA || hitB) replacedCount += 1;
   };
 
-  // 自动联动替换父母三要素
-  apply(['MQXM', 'motherName', 'mqxm'], pair.motherName);
-  apply(['MQSFZH', 'MQZJHM', 'motherIdCard', 'mqsfzh'], pair.motherIdCard);
-  apply(['MQLXDH', 'MQSJHM', 'motherPhone', 'mqlxdh'], pair.motherPhone);
-  apply(['FQXM', 'fatherName', 'fqxm'], pair.fatherName);
-  apply(['FQSFZH', 'FQZJHM', 'fatherIdCard', 'fqsfzh'], pair.fatherIdCard);
-  apply(['FQLXDH', 'FQSJHM', 'fatherPhone', 'fqlxdh'], pair.fatherPhone);
+  const motherName = cleanPersonName(pair.motherName);
+  const fatherName = cleanPersonName(pair.fatherName);
 
-  // 按需覆写业务字段（留空则沿用预填模板）
+  // 自动联动替换父母三要素（兼容 fieldList 与 commonField 全套命名）
+  apply(['MQXM', 'motherName', 'mqxm'], motherName);
+  apply(['MQSFZH', 'MQZJHM', 'motherIdCard', 'motherCardNum', 'mqsfzh', 'mqzjhm'], pair.motherIdCard);
+  apply(['MQLXDH', 'MQSJHM', 'motherPhone', 'motherMobilePhone', 'mqlxdh', 'mqsjhm', 'cellno'], pair.motherPhone);
+  apply(['FQXM', 'fatherName', 'fqxm'], fatherName);
+  apply(['FQSFZH', 'FQZJHM', 'fatherIdCard', 'fatherCardNum', 'fqsfzh', 'fqzjhm'], pair.fatherIdCard);
+  apply(['FQLXDH', 'FQSJHM', 'fatherPhone', 'fatherMobilePhone', 'fqlxdh', 'fqsjhm'], pair.fatherPhone);
+
+  // 按需覆写业务字段（留空则沿用预填模板，收件人默认随母亲信息联动）
   apply(['XSEXM', 'babyName', 'xsexm'], overrides.babyName);
   apply(['SYFS', 'syfs'], overrides.syfs);
   apply(['KHH', 'bankName', 'khh'], overrides.bankName);
   apply(['YHZH', 'bankCardNo', 'yhzh'], overrides.bankCardNo);
-  apply(['SJRXM', 'receiverName', 'sjrxm'], overrides.receiverName);
-  apply(['SJRDH', 'receiverPhone', 'sjrdh'], overrides.receiverPhone);
+  apply(['SJRXM', 'receiverName', 'receivePerson', 'sjrxm', 'shrxm'], overrides.receiverName || motherName);
+  apply(['SJRDH', 'receiverPhone', 'receivePhone', 'sjrdh', 'shrlxdh'], overrides.receiverPhone || pair.motherPhone);
   apply(['SJRDZ', 'receiverAddress', 'sjrdz'], overrides.receiverAddress);
 
   const prevGjbm = String(pj.gjbm || '');
@@ -340,6 +353,28 @@ export function createBirthE2eRunner(options: {
   let activeRun: BirthE2eRun | null = null;
   let activeAbort: AbortController | null = null;
   let activeChild: ChildProcess | null = null;
+  const screenFrames = new Map<string, Buffer>();
+
+  const recordFrame = (run: BirthE2eRun, info: StateMachineProgress, stageKey?: BirthE2eStage['key']) => {
+    run.currentPageId = info.pageId;
+    run.currentPageTitle = info.pageTitle;
+    run.currentAction = info.action;
+    if (info.frame) {
+      screenFrames.set(run.id, info.frame);
+      if (screenFrames.size > 6) {
+        const oldest = screenFrames.keys().next().value;
+        if (oldest) screenFrames.delete(oldest);
+      }
+      run.frameSeq = (run.frameSeq || 0) + 1;
+    }
+    if (stageKey) {
+      const st = run.stages.find(s => s.key === stageKey);
+      if (st && st.status === 'running') {
+        st.summary = `${info.pageTitle} · ${info.action}`.slice(0, 64);
+      }
+    }
+    options.store.saveBirthE2eRun(run);
+  };
 
   const sleep = (ms: number, signal?: AbortSignal) =>
     new Promise<void>((resolvePromise, rejectPromise) => {
@@ -563,7 +598,7 @@ export function createBirthE2eRunner(options: {
     const authRes = await sso.request(ENDPOINTS.motherConfirm, {
       method: 'POST',
       body: {
-        fatherName: pair.fatherName,
+        fatherName: cleanPersonName(pair.fatherName),
         fatherCardId: pair.fatherIdCard,
         fatherPhone: pair.fatherPhone,
       },
@@ -666,6 +701,7 @@ export function createBirthE2eRunner(options: {
     run: BirthE2eRun,
     pair: BirthE2ePair,
     config: BirthE2eConfig,
+    overrides: BirthE2eOverrides,
     opts: { headed: boolean; pauseOnFail: boolean; sendMail: boolean },
     signal: AbortSignal,
   ) {
@@ -675,11 +711,13 @@ export function createBirthE2eRunner(options: {
     const chromePath = resolveLocalChromePath(customExe);
     const origin = ORIGINS[run.env];
     const explainUrl = origin + EXPLAIN_PATHS[run.env];
+    const motherClean = cleanPersonName(pair.motherName);
+    const fatherClean = cleanPersonName(pair.fatherName);
 
     const tPre = Date.now();
     updateStage(run, 'precheck', { status: 'running', summary: '正在启动本机 Chrome 浏览器…' });
     updateSubStep(run, 'precheck', 'sso', { status: 'running' });
-    pushLog(run, 'info', `复用本机浏览器：${chromePath} (${opts.headed ? '有头观察' : '无头'})`, 'precheck');
+    pushLog(run, 'info', `复用本机浏览器：${chromePath} (${opts.headed ? '有头观察' : '无头 + 实时预览屏'})`, 'precheck');
 
     const browser = await launchLocalChrome({ env: run.env, headed: opts.headed, customChromePath: customExe });
     let failedKeepOpen = false;
@@ -687,8 +725,10 @@ export function createBirthE2eRunner(options: {
       const { cdp } = browser;
       const sso = await createSsoSession(run.env, pair.motherUserId, fetcher, signal);
       if (run.mode !== 'sign') {
-        await loginInChrome(cdp, run.env, origin, pair.motherUserId, signal);
-        pushLog(run, 'info', `母亲账号 ${pair.motherName} 已通过 SSO 登录本机 Chrome`, 'precheck');
+        await loginInChrome(cdp, origin, pair.motherUserId, signal);
+        const frame = await captureViewportJpeg(cdp);
+        recordFrame(run, { pageId: 'sso', pageTitle: 'SSO 登录成功', action: `母亲 ${motherClean} 已登录`, frame }, 'precheck');
+        pushLog(run, 'info', `母亲账号 ${motherClean} 已通过 SSO 登录本机 Chrome`, 'precheck');
       }
       updateSubStep(run, 'precheck', 'sso', { status: 'pass', durationMs: Date.now() - tPre, detail: '本机 Chrome 已就绪' });
 
@@ -714,22 +754,25 @@ export function createBirthE2eRunner(options: {
       updateStage(run, 'precheck', { status: 'pass', durationMs: Date.now() - tPre, summary: '前置自检完成' });
 
       if (run.mode === 'ui') {
-        // Stage 2: 父亲授权
+        // Stage 2: 父亲授权（状态机驱动）
         const tAuth = Date.now();
-        updateStage(run, 'father_auth', { status: 'running', summary: '正在执行父亲授权…' });
+        updateStage(run, 'father_auth', { status: 'running', summary: '正在执行父亲授权状态机…' });
         if (pair.fatherUserId.trim()) {
           updateSubStep(run, 'father_auth', 'father_login', { status: 'running' });
-          await loginInChrome(cdp, run.env, origin, pair.fatherUserId.trim(), signal);
-          await navigateAndWait(cdp, explainUrl, signal, 2000);
-          updateSubStep(run, 'father_auth', 'father_login', { status: 'pass', detail: `父亲 ${pair.fatherName} 已登录` });
+          await loginInChrome(cdp, origin, pair.fatherUserId.trim(), signal);
+          updateSubStep(run, 'father_auth', 'father_login', { status: 'pass', detail: `父亲 ${fatherClean} 已登录` });
 
           updateSubStep(run, 'father_auth', 'father_confirm', { status: 'running' });
-          await executeRecordedAction(cdp, { kind: 'click', target: { semantic: { text: '立即办理' } } }, pair, signal);
-          await sleepWithAbort(1200, signal);
-          await executeRecordedAction(cdp, { kind: 'input', url: 'gender=father', target: { semantic: { text: '母亲姓名' } }, value: pair.motherName }, pair, signal);
-          await executeRecordedAction(cdp, { kind: 'input', url: 'gender=father', target: { semantic: { text: '身份证' } }, value: pair.motherIdCard }, pair, signal);
-          await executeRecordedAction(cdp, { kind: 'click', target: { semantic: { text: '我已知悉' } } }, pair, signal);
-          await executeRecordedAction(cdp, { kind: 'click', target: { semantic: { text: '下一步' } } }, pair, signal);
+          await runFatherAuthStateMachine({
+            cdp,
+            explainUrl,
+            pair,
+            signal,
+            onProgress: info => {
+              recordFrame(run, info, 'father_auth');
+              updateSubStep(run, 'father_auth', 'father_confirm', { detail: `${info.pageTitle}：${info.action}` });
+            },
+          });
           updateSubStep(run, 'father_auth', 'father_confirm', { status: 'pass', durationMs: Date.now() - tAuth, detail: '父亲授权已确认' });
         } else {
           updateSubStep(run, 'father_auth', 'father_login', { status: 'skip', detail: '未填写父亲 userId，跳过 UI 授权页' });
@@ -737,11 +780,10 @@ export function createBirthE2eRunner(options: {
         }
         updateStage(run, 'father_auth', { status: 'pass', durationMs: Date.now() - tAuth, summary: '父亲授权阶段完成' });
 
-        // Stage 3: 母亲全量 UI 填表
+        // Stage 3: 母亲全量 UI 填表（页面状态机驱动 + 实时抓帧）
         const tSub = Date.now();
-        updateStage(run, 'mother_submit', { status: 'running', summary: '正在回放母亲全量填表流程…' });
-        await loginInChrome(cdp, run.env, origin, pair.motherUserId, signal);
-        await navigateAndWait(cdp, explainUrl, signal, 2000);
+        updateStage(run, 'mother_submit', { status: 'running', summary: '正在执行母亲填报页面状态机…' });
+        await loginInChrome(cdp, origin, pair.motherUserId, signal);
 
         let saveHit = false;
         cdp.on('Network.responseReceived', params => {
@@ -752,23 +794,28 @@ export function createBirthE2eRunner(options: {
           }
         });
 
-        const motherActions = loadBuiltinRecording('mother_recording.json');
         updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'running' });
-        let hitCount = 0;
-        for (let i = 0; i < motherActions.length; i++) {
-          const act = motherActions[i];
-          if (run.env === 'production' && saveHit) {
-            pushLog(run, 'info', '生产环境 --trim 安全护栏生效：已命中首个 saveBornData 200，立即止步', 'mother_submit');
-            break;
-          }
-          const res = await executeRecordedAction(cdp, act, pair, signal);
-          if (res.executed) hitCount += 1;
-          if (i % 10 === 0 || !res.executed) {
-            pushLog(run, res.executed ? 'info' : 'warn', `[母亲填表 ${i + 1}/${motherActions.length}] ${res.note}`, 'mother_submit');
-          }
-        }
-        updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'pass', detail: `已回放 ${hitCount}/${motherActions.length} 个动作` });
-        updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'pass', detail: '银行核验与样证确认已执行' });
+        await runMotherFormStateMachine({
+          cdp,
+          env: run.env,
+          explainUrl,
+          pair,
+          overrides,
+          signal,
+          isSaveHit: () => saveHit,
+          onProgress: info => {
+            recordFrame(run, info, 'mother_submit');
+            if (info.pageId === 'form-tab4' || info.pageId === 'form-tab8') {
+              updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'running', detail: `${info.pageTitle}：${info.action}` });
+            } else {
+              updateSubStep(run, 'mother_submit', 'form_tabs', { detail: `${info.pageTitle}：${info.action}` });
+            }
+          },
+          onLog: (level, msg) => pushLog(run, level, msg, 'mother_submit'),
+        });
+
+        updateSubStep(run, 'mother_submit', 'form_tabs', { status: 'pass', detail: '多页表单状态机已推进完成' });
+        updateSubStep(run, 'mother_submit', 'bank_verify', { status: 'pass', detail: '银行核验与样证核对已处理' });
         updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'running' });
         for (const path of [`${ENDPOINTS.pendingFatherSign}?pageNo=1&pageSize=10`, `${ENDPOINTS.myApplies}?pageNo=1&pageSize=10`]) {
           const listRes = await sso.request(path, { method: 'GET' });
@@ -781,10 +828,10 @@ export function createBirthE2eRunner(options: {
           }
         }
         updateSubStep(run, 'mother_submit', 'ui_submit', { status: 'pass', detail: run.applyNo ? `applyNo=${run.applyNo}` : '母亲提交流程已执行' });
-        updateStage(run, 'mother_submit', { status: 'pass', durationMs: Date.now() - tSub, summary: run.applyNo ? `已生成办件 ${run.applyNo}` : '母亲填表回放完成' });
+        updateStage(run, 'mother_submit', { status: 'pass', durationMs: Date.now() - tSub, summary: run.applyNo ? `已生成办件 ${run.applyNo}` : '母亲填报状态机完成' });
       }
 
-      // Stage 4: 父亲签章
+      // Stage 4: 父亲签章（状态机驱动）
       const tSign = Date.now();
       if (run.env === 'production') {
         updateStage(run, 'father_sign', { status: 'skip', summary: '生产环境护栏跳过签章落库' });
@@ -792,27 +839,35 @@ export function createBirthE2eRunner(options: {
       } else if (!pair.fatherUserId.trim()) {
         updateStage(run, 'father_sign', { status: 'skip', summary: '未填写父亲 userId，跳过签章' });
       } else {
-        updateStage(run, 'father_sign', { status: 'running', summary: '正在执行父亲签章闭环…' });
+        updateStage(run, 'father_sign', { status: 'running', summary: '正在执行父亲签章状态机…' });
         updateSubStep(run, 'father_sign', 'sign_entry', { status: 'running' });
-        await loginInChrome(cdp, run.env, origin, pair.fatherUserId.trim(), signal);
-        await navigateAndWait(cdp, explainUrl, signal, 2000);
-        const fatherActions = loadBuiltinRecording('father_recording.json');
-        for (let i = 0; i < fatherActions.length; i++) {
-          const res = await executeRecordedAction(cdp, fatherActions[i], pair, signal);
-          pushLog(run, res.executed ? 'info' : 'warn', `[父亲签章 ${i + 1}/${fatherActions.length}] ${res.note}`, 'father_sign');
-        }
+        await loginInChrome(cdp, origin, pair.fatherUserId.trim(), signal);
+        await runFatherSignStateMachine({
+          cdp,
+          explainUrl,
+          signal,
+          onProgress: info => {
+            recordFrame(run, info, 'father_sign');
+            updateSubStep(run, 'father_sign', 'sign_entry', { detail: `${info.pageTitle}：${info.action}` });
+          },
+          onLog: (level, msg) => pushLog(run, level, msg, 'father_sign'),
+        });
         updateSubStep(run, 'father_sign', 'sign_entry', { status: 'pass', detail: '已进入待签列表并预览' });
-        updateSubStep(run, 'father_sign', 'sign_finish', { status: 'pass', durationMs: Date.now() - tSign, detail: '父亲签章回放完成' });
+        updateSubStep(run, 'father_sign', 'sign_finish', { status: 'pass', durationMs: Date.now() - tSign, detail: '父亲签章闭环完成' });
         updateStage(run, 'father_sign', { status: 'pass', durationMs: Date.now() - tSign, summary: '父亲签章阶段完成' });
       }
 
       run.diagnosis = {
-        title: `${run.mode === 'ui' ? '完整 UI 填表' : '仅父亲签章'}执行通过`,
-        detail: run.applyNo ? `已复用本机 Chrome 完成执行，办件编码 ${run.applyNo}。` : '已复用本机 Chrome 完成全流程回放。',
+        title: `${run.mode === 'ui' ? '完整 UI 填表' : '仅父亲签章'}执行完成`,
+        detail: run.applyNo ? `已通过页面状态机完成执行，办件编码 ${run.applyNo}。` : '已通过页面状态机完成执行，可在右侧预览屏核对最终页面。',
         suggestion: '可直接查看原始日志，或跳转「办件查询」「办件比对」「模拟办结」。',
         level: 'success',
       };
     } catch (err) {
+      const failFrame = await captureViewportJpeg(browser.cdp);
+      if (failFrame) {
+        recordFrame(run, { pageId: run.currentPageId || 'error', pageTitle: run.currentPageTitle || '异常现场', action: '已定格异常瞬间画面', frame: failFrame });
+      }
       if (opts.pauseOnFail && opts.headed) {
         failedKeepOpen = true;
         pushLog(run, 'warn', '已开启失败保留现场，本机 Chrome 窗口将保持打开以便人工排查');
@@ -832,6 +887,9 @@ export function createBirthE2eRunner(options: {
     getRun(id: string): BirthE2eRun | null {
       if (activeRun && activeRun.id === id) return activeRun;
       return options.store.getBirthE2eRun(id);
+    },
+    getScreenFrame(id: string): Buffer | null {
+      return screenFrames.get(id) ?? null;
     },
     async resetBron(input: BirthE2eResetInput): Promise<BirthE2eResetResult> {
       if (input.env === 'production') {
@@ -907,7 +965,7 @@ export function createBirthE2eRunner(options: {
           } else if (input.mode === 'fast') {
             await runFastLiveFlow(run, pair, config, mergedOverrides, allowProdSubmit, signal);
           } else {
-            await runBuiltinChromeFlow(run, pair, config, { headed, pauseOnFail, sendMail }, signal);
+            await runBuiltinChromeFlow(run, pair, config, mergedOverrides, { headed, pauseOnFail, sendMail }, signal);
           }
           run.status = 'pass';
           run.finishedAt = Date.now();

@@ -524,6 +524,10 @@ export type BirthE2eRun = {
   finishedAt?: number;
   durationMs?: number;
   failSummary: string;
+  currentPageId?: string;
+  currentPageTitle?: string;
+  currentAction?: string;
+  frameSeq?: number;
   diagnosis?: BirthE2eDiagnosis;
   stages: BirthE2eStage[];
   logs: BirthE2eLogEntry[];

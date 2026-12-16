@@ -80,6 +80,10 @@ function formatDuration(ms?: number) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function cleanAccountName(name: string) {
+  return name.replace(/[（(]\s*(?:个人|法人)\s*[）)]/g, '').trim();
+}
+
 function StepIcon({ status }: { status: BirthE2eStepStatus }) {
   if (status === 'pass') return <CheckCircleFilled style={{ color: '#248a3d' }} />;
   if (status === 'fail') return <CloseCircleFilled style={{ color: '#d70015' }} />;
@@ -728,6 +732,15 @@ export function BirthE2ePage({
                     </button>
                     {open && (
                       <div className="e2e-substeps">
+                        {stage.status === 'running' && inspectedRun.currentPageTitle && (
+                          <div className="e2e-live-banner">
+                            <span className="e2e-live-dot is-running" />
+                            <span className="e2e-live-page">{inspectedRun.currentPageTitle}</span>
+                            {inspectedRun.currentAction && (
+                              <span className="muted e2e-live-action">{inspectedRun.currentAction}</span>
+                            )}
+                          </div>
+                        )}
                         {stage.steps.map(sub => (
                           <div key={sub.id} className={`e2e-substep is-${sub.status}`}>
                             <div className="e2e-substep-main">
@@ -749,6 +762,45 @@ export function BirthE2ePage({
             </div>
 
             <aside className="e2e-side-panel">
+              {(inspectedRun.mode !== 'fast' || Boolean(inspectedRun.frameSeq)) && (
+                <div className="e2e-phone-card">
+                  <div className="e2e-phone-head">
+                    <span className={`e2e-live-dot is-${inspectedRun.status}`} />
+                    <strong className="e2e-phone-title">
+                      {inspectedRun.currentPageTitle || (inspectedRun.status === 'running' ? '正在打开页面…' : '页面实时画面')}
+                    </strong>
+                    {inspectedRun.currentPageId && (
+                      <Tag className="mono" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                        {inspectedRun.currentPageId}
+                      </Tag>
+                    )}
+                  </div>
+                  <div className="e2e-phone-viewport">
+                    {inspectedRun.frameSeq && inspectedRun.frameSeq > 0 ? (
+                      <img
+                        className="e2e-phone-img"
+                        src={`/api/birth-e2e/runs/${inspectedRun.id}/screen?seq=${inspectedRun.frameSeq}`}
+                        alt={inspectedRun.currentPageTitle || '实时页面画面'}
+                      />
+                    ) : (
+                      <div className="e2e-phone-placeholder">
+                        {inspectedRun.status === 'running' ? (
+                          <>
+                            <LoadingOutlined style={{ fontSize: 22, color: '#007aff' }} />
+                            <span>正在连接本机 Chrome 获取实时画面…</span>
+                          </>
+                        ) : (
+                          <span>暂无页面画面快照</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="e2e-phone-foot">
+                    {inspectedRun.currentAction || (inspectedRun.status === 'running' ? '等待页面状态机推进…' : '执行已结束')}
+                  </div>
+                </div>
+              )}
+
               {inspectedRun.diagnosis ? (
                 <Alert
                   showIcon
@@ -1040,7 +1092,7 @@ export function BirthE2ePage({
                       showSearch={{ optionFilterProp: 'label' }}
                       onChange={id => {
                         const acc = accounts.find(a => a.id === id);
-                        if (acc) pairForm.setFieldsValue({ motherName: acc.name, motherUserId: acc.userId });
+                        if (acc) pairForm.setFieldsValue({ motherName: cleanAccountName(acc.name), motherUserId: acc.userId });
                       }}
                       options={accounts.map(a => ({ value: a.id, label: `${a.name} · ${a.userId}` }))}
                     />
@@ -1052,7 +1104,7 @@ export function BirthE2ePage({
                       showSearch={{ optionFilterProp: 'label' }}
                       onChange={id => {
                         const acc = accounts.find(a => a.id === id);
-                        if (acc) pairForm.setFieldsValue({ fatherName: acc.name, fatherUserId: acc.userId });
+                        if (acc) pairForm.setFieldsValue({ fatherName: cleanAccountName(acc.name), fatherUserId: acc.userId });
                       }}
                       options={accounts.map(a => ({ value: a.id, label: `${a.name} · ${a.userId}` }))}
                     />

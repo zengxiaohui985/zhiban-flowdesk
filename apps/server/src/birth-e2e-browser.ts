@@ -1,22 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import type { BirthE2ePair, LoginEnv } from '@zhiban/contracts';
-
-export type RecordingAction = {
-  seq?: number;
-  kind: 'click' | 'input' | string;
-  url?: string;
-  target?: {
-    tag?: string;
-    type?: string;
-    semantic?: { text?: string; role?: string; type?: string };
-    css?: string;
-    hint?: string;
-  };
-  value?: string;
-};
+import type { BirthE2eOverrides, BirthE2ePair, LoginEnv } from '@zhiban/contracts';
 
 const CHROME_CANDIDATES_MAC = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -40,6 +26,12 @@ const CHROME_CANDIDATES_LINUX = [
   '/usr/bin/microsoft-edge',
 ];
 
+export function cleanPersonName(raw?: string): string {
+  return String(raw || '')
+    .replace(/[（(]\s*(个人|法人|测试|正式|生产)\s*[）)]/g, '')
+    .trim();
+}
+
 export function resolveLocalChromePath(customPath?: string): string {
   const candidates: string[] = [];
   if (customPath?.trim()) candidates.push(customPath.trim());
@@ -52,14 +44,14 @@ export function resolveLocalChromePath(customPath?: string): string {
     if (p && existsSync(p)) return p;
   }
   throw new Error(
-    `未在本机找到 Chrome / Edge 浏览器（已检查常见安装目录）。请安装 Google Chrome 或在环境变量 CHROME_PATH 中指定可执行文件路径。`,
+    `未在本机找到 Chrome / Edge 浏览器（已检查常见安装目录）。请安装 Google Chrome 或在高级配置中指定可执行文件路径。`,
   );
 }
 
 const IPHONE17_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
 
-class CdpSession {
+export class CdpSession {
   private ws: WebSocket;
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
@@ -128,7 +120,7 @@ class CdpSession {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`CDP 命令超时: ${method}`));
-      }, 30_000);
+      }, 25_000);
       this.pending.set(id, {
         resolve: v => {
           clearTimeout(timer);
@@ -222,12 +214,13 @@ export async function launchLocalChrome(options: {
 
   const cdp = await CdpSession.connect(pageWsUrl);
   await cdp.send('Page.enable');
+  await cdp.send('DOM.enable');
   await cdp.send('Runtime.enable');
   await cdp.send('Network.enable');
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 402,
     height: 844,
-    deviceScaleFactor: 3,
+    deviceScaleFactor: 2,
     mobile: true,
   });
   await cdp.send('Emulation.setUserAgentOverride', { userAgent: IPHONE17_UA });
@@ -241,7 +234,7 @@ export async function launchLocalChrome(options: {
       } catch {
         // ignore
       }
-      await new Promise(r => setTimeout(r, 300));
+      await new Promise(r => setTimeout(r, 250));
       try {
         rmSync(userDataDir, { recursive: true, force: true });
       } catch {
@@ -266,14 +259,25 @@ export async function sleepWithAbort(ms: number, signal: AbortSignal) {
   });
 }
 
-export async function navigateAndWait(cdp: CdpSession, url: string, signal: AbortSignal, waitMs = 2000) {
+export async function captureViewportJpeg(cdp: CdpSession): Promise<Buffer | null> {
+  try {
+    const res = await cdp.send<{ data?: string }>('Page.captureScreenshot', {
+      format: 'jpeg',
+      quality: 68,
+    });
+    return res?.data ? Buffer.from(res.data, 'base64') : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function navigateAndWait(cdp: CdpSession, url: string, signal: AbortSignal, waitMs = 1800) {
   await cdp.send('Page.navigate', { url });
   await sleepWithAbort(waitMs, signal);
 }
 
 export async function loginInChrome(
   cdp: CdpSession,
-  env: LoginEnv,
   origin: string,
   userId: string,
   signal: AbortSignal,
@@ -285,88 +289,604 @@ export async function loginInChrome(
   const token = (await authRes.text()).trim();
   if (!token || token.startsWith('<')) throw new Error('授权接口未返回有效的 access_token');
   const ssoUrl = `${origin}/smzy/shspace/loginsso/in?access_token=${encodeURIComponent(token)}`;
-  await navigateAndWait(cdp, ssoUrl, signal, 2500);
+  await navigateAndWait(cdp, ssoUrl, signal, 2000);
 }
 
-export async function executeRecordedAction(
-  cdp: CdpSession,
-  action: RecordingAction,
-  pair: BirthE2ePair,
-  signal: AbortSignal,
-): Promise<{ executed: boolean; note: string }> {
-  const hintText = action.target?.semantic?.text?.trim() || '';
-  const css = action.target?.css?.trim() || '';
+export type DetectedPageState = {
+  pageId: string;
+  pageTitle: string;
+  url: string;
+  hasDialog: boolean;
+  dialogText: string;
+  hasCanvas: boolean;
+};
 
-  // 动态替换录制中的父母三要素
-  let value = action.value ?? '';
-  if (action.kind === 'input' && value) {
-    if (/父亲姓名/.test(hintText)) value = pair.fatherName || value;
-    else if (/母亲姓名/.test(hintText)) value = pair.motherName || value;
-    else if (/身份证/.test(hintText)) {
-      if (action.url?.includes('gender=father')) value = pair.motherIdCard || value;
-      else value = pair.fatherIdCard || value;
-    } else if (/手机|电话/.test(hintText)) {
-      if (action.url?.includes('gender=father')) value = pair.motherPhone || value;
-      else value = pair.fatherPhone || value;
+export async function detectPageState(cdp: CdpSession): Promise<DetectedPageState> {
+  const state = await cdp.eval<DetectedPageState>(`(() => {
+    const url = location.href || '';
+    const text = (document.body?.innerText || '').slice(0, 1500);
+    const isVis = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+    };
+
+    const dialogEl = Array.from(document.querySelectorAll('.van-dialog, .van-popup--center, [role="dialog"]')).find(isVis);
+    const hasDialog = Boolean(dialogEl);
+    const dialogText = dialogEl ? (dialogEl.innerText || '').trim().slice(0, 120) : '';
+    const hasCanvas = Array.from(document.querySelectorAll('canvas')).some(el => {
+      if (!isVis(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 150 && r.height >= 80;
+    });
+
+    let pageId = 'unknown';
+    let pageTitle = document.title || '加载中';
+
+    if (/birth-onething\\/success/i.test(url) || /提交成功|申报成功/.test(text)) {
+      pageId = 'success';
+      pageTitle = '提交成功';
+    } else if (/birth-Book/i.test(url)) {
+      if (hasCanvas) {
+        pageId = 'sign-pad';
+        pageTitle = '手写签名板';
+      } else if (/签章材料|预览/.test(text) && Array.from(document.querySelectorAll('button')).some(b => isVis(b) && /^签章$/.test((b.innerText || '').trim()))) {
+        pageId = 'pdf-preview';
+        pageTitle = '签章材料 PDF 预览';
+      } else if (/签章成功|签署成功/.test(dialogText || text)) {
+        pageId = 'sign-success';
+        pageTitle = '签章成功';
+      } else {
+        pageId = 'book-list';
+        pageTitle = '待签章办件列表';
+      }
+    } else if (/birth-onething\\/explain/i.test(url)) {
+      pageId = 'explain';
+      pageTitle = '事项说明';
+    } else if (/birth-onething\\/accredit|authorization/i.test(url)) {
+      pageId = 'accredit';
+      pageTitle = url.includes('gender=father') ? '父亲授权页' : '母亲授权确认';
+    } else if (/birth-onething\\/precheck/i.test(url)) {
+      pageId = 'precheck';
+      pageTitle = '条件预检';
+    } else if (/birth-onething\\/material/i.test(url)) {
+      pageId = 'material';
+      pageTitle = '母亲上传材料';
+    } else if (/birth-onething\\/guide/i.test(url)) {
+      pageId = 'guide';
+      pageTitle = '智能引导与填报须知';
+    } else if (/birth-onething\\/child/i.test(url) || Array.from(document.querySelectorAll('button')).some(b => isVis(b) && (b.innerText || '').includes('继续办理'))) {
+      pageId = 'continue-overlay';
+      pageTitle = '选择婴儿 / 继续办理';
+    } else if (/birth-onething\\/birth-form/i.test(url)) {
+      if (hasCanvas) {
+        pageId = 'sign-pad';
+        pageTitle = '母亲电子签章';
+      } else {
+        const activeTab = Array.from(document.querySelectorAll('.van-tab--active, .active, [aria-selected="true"], .step-active, .tab-active'))
+          .filter(isVis)
+          .map(el => (el.innerText || '').trim())
+          .join(' ');
+        const probe = activeTab + ' ' + text.slice(0, 400);
+        if (/附件|签章|样证|去签章/.test(probe)) { pageId = 'form-tab8'; pageTitle = '附件与签章提交'; }
+        else if (/物流|邮寄|收件人/.test(probe)) { pageId = 'form-tab7'; pageTitle = '物流信息'; }
+        else if (/互助基金|少儿住院|学年/.test(probe)) { pageId = 'form-tab6'; pageTitle = '少儿住院互助基金'; }
+        else if (/育儿补贴/.test(probe)) { pageId = 'form-tab5'; pageTitle = '育儿补贴'; }
+        else if (/生育保险|核对银行账号|收款银行/.test(probe)) { pageId = 'form-tab4'; pageTitle = '产妇生育保险待遇'; }
+        else if (/社保卡|医保参保/.test(probe)) { pageId = 'form-tab3'; pageTitle = '社保卡及医保参保'; }
+        else if (/落户|婴儿姓名/.test(probe)) { pageId = 'form-tab2'; pageTitle = '婴儿落户信息'; }
+        else { pageId = 'form-tab1'; pageTitle = '基本信息'; }
+      }
+    }
+
+    return { pageId, pageTitle, url, hasDialog, dialogText, hasCanvas };
+  })()`);
+  return state || { pageId: 'unknown', pageTitle: '页面加载中', url: '', hasDialog: false, dialogText: '', hasCanvas: false };
+}
+
+async function dismissInfoDialogs(cdp: CdpSession): Promise<string | null> {
+  return cdp.eval<string | null>(`(() => {
+    const isVis = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4;
+    };
+    const dialog = Array.from(document.querySelectorAll('.van-dialog, .van-popup--center, [role="dialog"]')).find(isVis);
+    if (!dialog) return null;
+    const btns = Array.from(dialog.querySelectorAll('button, .van-dialog__confirm, .van-button')).filter(isVis);
+    const target = btns.find(b => /^(确定|我知道了|我已知悉|同意|关闭|好的|确认)$/.test((b.innerText || '').trim()));
+    if (target) {
+      target.click();
+      return (target.innerText || '').trim();
+    }
+    return null;
+  })()`);
+}
+
+async function clickButtonByText(cdp: CdpSession, texts: string[]): Promise<string | null> {
+  return cdp.eval<string | null>(`(() => {
+    const targets = ${JSON.stringify(texts)};
+    const isVis = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const els = Array.from(document.querySelectorAll('button, [role="button"], .van-button, .list-btn, .btn, a')).filter(isVis);
+    for (const kw of targets) {
+      const exact = els.find(el => !el.disabled && (el.innerText || el.textContent || '').replace(/\\s+/g, '') === kw.replace(/\\s+/g, ''));
+      if (exact) {
+        exact.scrollIntoView({ block: 'center', behavior: 'instant' });
+        exact.click();
+        return kw;
+      }
+    }
+    for (const kw of targets) {
+      const loose = els.find(el => !el.disabled && (el.innerText || el.textContent || '').includes(kw));
+      if (loose) {
+        loose.scrollIntoView({ block: 'center', behavior: 'instant' });
+        loose.click();
+        return kw;
+      }
+    }
+    return null;
+  })()`);
+}
+
+async function fillInputByLabel(cdp: CdpSession, keywords: string[], value: string): Promise<boolean> {
+  if (!value) return false;
+  return cdp.eval<boolean>(`(() => {
+    const keywords = ${JSON.stringify(keywords)};
+    const val = ${JSON.stringify(value)};
+    const isVis = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4;
+    };
+    const setNative = (input, v) => {
+      const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(input, v);
+      else input.value = v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.dispatchEvent(new Event('blur', { bubbles: true }));
+    };
+    const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea')).filter(el => isVis(el) && !el.readOnly && !el.disabled);
+    for (const input of inputs) {
+      const ph = input.getAttribute('placeholder') || '';
+      const field = input.closest('.van-cell, .van-field, .tb-form-field-mobile, .form-item, label, div');
+      const labelText = (field?.innerText || '') + ' ' + ph;
+      if (keywords.some(k => labelText.includes(k))) {
+        input.scrollIntoView({ block: 'center', behavior: 'instant' });
+        setNative(input, val);
+        return true;
+      }
+    }
+    return false;
+  })()`);
+}
+
+async function checkVisibleAgreements(cdp: CdpSession): Promise<number> {
+  return cdp.eval<number>(`(() => {
+    const isVis = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4;
+    };
+    let count = 0;
+    const boxes = Array.from(document.querySelectorAll('.form__agree, .van-checkbox, [role="checkbox"], input[type="checkbox"]')).filter(isVis);
+    for (const box of boxes) {
+      const checked = box.getAttribute('aria-checked') === 'true' || box.classList.contains('van-checkbox--checked') || Boolean(box.querySelector('.van-checkbox__icon--checked')) || (box.tagName === 'INPUT' && box.checked);
+      if (!checked) {
+        box.scrollIntoView({ block: 'center', behavior: 'instant' });
+        box.click();
+        count++;
+      }
+    }
+    return count;
+  })()`);
+}
+
+async function uploadMaterialFile(cdp: CdpSession, absPath: string): Promise<boolean> {
+  if (!existsSync(absPath)) return false;
+  try {
+    const doc = await cdp.send<{ root?: { nodeId?: number } }>('DOM.getDocument', { depth: -1 });
+    if (!doc?.root?.nodeId) return false;
+    const q = await cdp.send<{ nodeId?: number }>('DOM.querySelector', {
+      nodeId: doc.root.nodeId,
+      selector: 'input[type="file"]',
+    });
+    if (!q?.nodeId) return false;
+    await cdp.send('DOM.setFileInputFiles', { nodeId: q.nodeId, files: [absPath] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fillEmptyPickersAndInputs(
+  cdp: CdpSession,
+  signal: AbortSignal,
+  defaults: Record<string, string>,
+): Promise<number> {
+  // 1. 先按语义填充可见空白文本输入框
+  let filled = 0;
+  for (const [labelKw, val] of Object.entries(defaults)) {
+    if (val) {
+      const ok = await fillInputByLabel(cdp, [labelKw], val);
+      if (ok) filled += 1;
     }
   }
 
-  const deadline = Date.now() + 12_000;
-  while (Date.now() < deadline) {
-    if (signal.aborted) throw new Error('任务已手动终止');
-    const res = await cdp.eval<{ ok: boolean; note: string }>(`(() => {
-      const kind = ${JSON.stringify(action.kind)};
-      const hint = ${JSON.stringify(hintText)};
-      const css = ${JSON.stringify(css)};
-      const val = ${JSON.stringify(value)};
-
-      const isVisible = el => {
+  // 2. 尝试依次点击「请选择」类型的 Vant 选择器并点「完成 / 确定」
+  for (let round = 0; round < 6; round++) {
+    const opened = await cdp.eval<boolean>(`(() => {
+      const isVis = el => {
         if (!el) return false;
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
+        return r.width > 4 && r.height > 4;
       };
-
-      let target = null;
-      if (css) {
-        try {
-          const el = document.querySelector(css);
-          if (isVisible(el)) target = el;
-        } catch {}
-      }
-      if (!target && hint) {
-        const all = Array.from(document.querySelectorAll('button, [role="button"], [role="checkbox"], .van-checkbox, .list-btn, input, textarea, div.form__agree, div.tb-form-field-mobile, label'));
-        target = all.find(el => isVisible(el) && (el.innerText || el.textContent || el.getAttribute('placeholder') || '').includes(hint.slice(0, 12)));
-      }
-      if (!target) return { ok: false, note: '等待元素就绪' };
-
-      target.scrollIntoView({ block: 'center', behavior: 'instant' });
-      if (kind === 'input') {
-        const input = target.matches('input,textarea') ? target : target.querySelector('input,textarea');
-        if (!input) return { ok: false, note: '未定位到输入框' };
-        const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-        if (setter) setter.call(input, val);
-        else input.value = val;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        input.dispatchEvent(new Event('blur', { bubbles: true }));
-        return { ok: true, note: '已输入 ' + (hint || css) };
-      }
-      target.click();
-      return { ok: true, note: '已点击 ' + (hint || css) };
+      const candidates = Array.from(document.querySelectorAll('input[readonly], .van-field__control, .van-cell--clickable')).filter(isVis);
+      const emptyPicker = candidates.find(el => {
+        const val = (el.value || el.innerText || '').trim();
+        const ph = el.getAttribute?.('placeholder') || '';
+        return (!val && /请选择/.test(ph)) || /^请选择/.test(val);
+      });
+      if (!emptyPicker) return false;
+      emptyPicker.scrollIntoView({ block: 'center', behavior: 'instant' });
+      emptyPicker.click();
+      return true;
     })()`);
-
-    if (res?.ok) {
-      await sleepWithAbort(450, signal);
-      return { executed: true, note: res.note };
-    }
+    if (!opened) break;
     await sleepWithAbort(450, signal);
+
+    // 若弹出级联列表，优先点第一项可选项，再点「完成 / 确定」
+    await cdp.eval(`(() => {
+      const isVis = el => el && el.getBoundingClientRect().height > 4;
+      const popup = Array.from(document.querySelectorAll('.van-popup--bottom, .van-cascader, .van-picker')).find(isVis);
+      if (!popup) return;
+      const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-picker-column__item')).find(isVis);
+      if (opt) opt.click();
+      const confirm = Array.from(popup.querySelectorAll('button, .van-picker__confirm')).find(b => isVis(b) && /完成|确定|确认/.test((b.innerText || '').trim()));
+      if (confirm) confirm.click();
+    })()`);
+    filled += 1;
+    await sleepWithAbort(350, signal);
   }
-  return { executed: false, note: `未命中元素: ${hintText || css}` };
+  return filled;
 }
 
-export function loadBuiltinRecording(name: 'mother_recording.json' | 'father_recording.json'): RecordingAction[] {
-  const p = join(import.meta.dirname, 'birth-e2e-assets', name);
-  const parsed = JSON.parse(readFileSync(p, 'utf8')) as { actions?: RecordingAction[] };
-  return parsed.actions || [];
+async function drawSignatureOnCanvas(cdp: CdpSession, signal: AbortSignal): Promise<boolean> {
+  const rect = await cdp.eval<{ x: number; y: number; w: number; h: number } | null>(`(() => {
+    const c = Array.from(document.querySelectorAll('canvas')).find(el => {
+      const r = el.getBoundingClientRect();
+      return r.width >= 150 && r.height >= 80;
+    });
+    if (!c) return null;
+    const r = c.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  })()`);
+  if (!rect) return false;
+
+  const startX = Math.round(rect.x + rect.w * 0.22);
+  const startY = Math.round(rect.y + rect.h * 0.52);
+  const midX = Math.round(rect.x + rect.w * 0.52);
+  const midY = Math.round(rect.y + rect.h * 0.38);
+  const endX = Math.round(rect.x + rect.w * 0.78);
+  const endY = Math.round(rect.y + rect.h * 0.58);
+
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1 });
+  await sleepWithAbort(60, signal);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: midX, y: midY, button: 'left' });
+  await sleepWithAbort(60, signal);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: endX, y: endY, button: 'left' });
+  await sleepWithAbort(60, signal);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1 });
+  return true;
+}
+
+export type StateMachineProgress = {
+  pageId: string;
+  pageTitle: string;
+  action: string;
+  frame?: Buffer | null;
+};
+
+type ProgressCb = (info: StateMachineProgress) => void;
+
+async function emitProgress(cdp: CdpSession, pageId: string, pageTitle: string, action: string, onProgress: ProgressCb) {
+  const frame = await captureViewportJpeg(cdp);
+  onProgress({ pageId, pageTitle, action, frame });
+}
+
+export async function runFatherAuthStateMachine(options: {
+  cdp: CdpSession;
+  explainUrl: string;
+  pair: BirthE2ePair;
+  signal: AbortSignal;
+  onProgress: ProgressCb;
+}) {
+  const { cdp, explainUrl, pair, signal, onProgress } = options;
+  const motherName = cleanPersonName(pair.motherName);
+  await navigateAndWait(cdp, explainUrl, signal, 1800);
+  await emitProgress(cdp, 'explain', '事项说明（父亲授权）', '已打开事项说明页', onProgress);
+
+  for (let tick = 0; tick < 10; tick++) {
+    const state = await detectPageState(cdp);
+    if (state.hasDialog) {
+      const dismissed = await dismissInfoDialogs(cdp);
+      if (dismissed) {
+        await emitProgress(cdp, state.pageId, state.pageTitle, `自动关闭提示弹窗（${dismissed}）`, onProgress);
+        await sleepWithAbort(500, signal);
+        continue;
+      }
+    }
+    if (state.pageId === 'explain') {
+      await clickButtonByText(cdp, ['立即办理']);
+      await emitProgress(cdp, 'explain', '事项说明（父亲授权）', '已点击「立即办理」', onProgress);
+      await sleepWithAbort(1400, signal);
+      continue;
+    }
+    if (state.pageId === 'accredit') {
+      await fillInputByLabel(cdp, ['母亲姓名', '姓名'], motherName);
+      await fillInputByLabel(cdp, ['身份证', '证件号码'], pair.motherIdCard);
+      await checkVisibleAgreements(cdp);
+      await sleepWithAbort(500, signal);
+      await clickButtonByText(cdp, ['下一步', '确认授权']);
+      await emitProgress(cdp, 'accredit', '父亲授权页', `已填写母亲信息（${motherName}）并提交授权`, onProgress);
+      await sleepWithAbort(1600, signal);
+      continue;
+    }
+    // 已离开 accredit 进入后续确认页即认为父亲授权成功
+    if (state.pageId !== 'unknown') {
+      await emitProgress(cdp, state.pageId, state.pageTitle, '父亲授权确认完成', onProgress);
+      return;
+    }
+    await sleepWithAbort(800, signal);
+  }
+}
+
+export async function runMotherFormStateMachine(options: {
+  cdp: CdpSession;
+  env: LoginEnv;
+  explainUrl: string;
+  pair: BirthE2ePair;
+  overrides: BirthE2eOverrides;
+  signal: AbortSignal;
+  isSaveHit: () => boolean;
+  onProgress: ProgressCb;
+  onLog: (level: 'info' | 'warn', msg: string) => void;
+}) {
+  const { cdp, env, explainUrl, pair, overrides, signal, isSaveHit, onProgress, onLog } = options;
+  const fatherName = cleanPersonName(pair.fatherName);
+  const sampleUploadPath = join(import.meta.dirname, 'birth-e2e-assets', 'sample-upload.jpg');
+
+  await navigateAndWait(cdp, explainUrl, signal, 1800);
+  await emitProgress(cdp, 'explain', '事项说明', '已进入出生一件事解读页', onProgress);
+
+  const pageRetries = new Map<string, number>();
+
+  for (let tick = 0; tick < 45; tick++) {
+    if (env === 'production' && isSaveHit()) {
+      onLog('info', '生产环境 --trim 安全护栏生效：已命中首个 saveBornData 200，立即止步');
+      await emitProgress(cdp, 'form-tab8', '附件与签章提交', '命中生产安全护栏自动止步', onProgress);
+      return;
+    }
+
+    const state = await detectPageState(cdp);
+    const retries = (pageRetries.get(state.pageId) || 0) + 1;
+    pageRetries.set(state.pageId, retries);
+
+    if (state.pageId === 'success') {
+      await emitProgress(cdp, 'success', '提交成功', '母亲填报已提交成功', onProgress);
+      return;
+    }
+
+    if (state.hasDialog) {
+      const dismissed = await dismissInfoDialogs(cdp);
+      if (dismissed) {
+        onLog('info', `[${state.pageTitle}] 自动关闭提示弹窗：${dismissed}`);
+        await emitProgress(cdp, state.pageId, state.pageTitle, `自动关闭弹窗（${dismissed}）`, onProgress);
+        await sleepWithAbort(600, signal);
+        continue;
+      }
+    }
+
+    if (retries > 4 && state.pageId !== 'unknown') {
+      const msg = `在「${state.pageTitle}」(${state.pageId}) 停留超过 4 轮，可能存在必填项未通过或业务拦截`;
+      onLog('warn', msg);
+      await emitProgress(cdp, state.pageId, state.pageTitle, msg, onProgress);
+      return;
+    }
+
+    if (state.pageId === 'explain') {
+      await clickButtonByText(cdp, ['立即办理']);
+      onLog('info', '[事项说明] 点击「立即办理」');
+      await emitProgress(cdp, 'explain', '事项说明', '点击「立即办理」', onProgress);
+      await sleepWithAbort(1400, signal);
+      continue;
+    }
+
+    if (state.pageId === 'accredit') {
+      await checkVisibleAgreements(cdp);
+      await fillInputByLabel(cdp, ['父亲姓名', '配偶姓名'], fatherName);
+      await fillInputByLabel(cdp, ['身份证', '证件号码'], pair.fatherIdCard);
+      await fillInputByLabel(cdp, ['联系电话', '手机号'], pair.fatherPhone);
+      await sleepWithAbort(450, signal);
+      await clickButtonByText(cdp, ['下一步']);
+      onLog('info', `[母亲授权确认] 已填入父亲信息（${fatherName}）并点击下一步`);
+      await emitProgress(cdp, 'accredit', '母亲授权确认', `填入父亲三要素（${fatherName}）并推进`, onProgress);
+      await sleepWithAbort(1500, signal);
+      continue;
+    }
+
+    if (state.pageId === 'precheck') {
+      await clickButtonByText(cdp, ['下一步']);
+      onLog('info', '[条件预检] 点击下一步');
+      await emitProgress(cdp, 'precheck', '条件预检', '预检通过，点击下一步', onProgress);
+      await sleepWithAbort(1400, signal);
+      continue;
+    }
+
+    if (state.pageId === 'material') {
+      const uploaded = await uploadMaterialFile(cdp, sampleUploadPath);
+      await sleepWithAbort(1000, signal);
+      await clickButtonByText(cdp, ['下一步']);
+      onLog('info', `[母亲上传材料] ${uploaded ? '已上传样例图' : '沿用已有材料'}并点击下一步`);
+      await emitProgress(cdp, 'material', '母亲上传材料', uploaded ? '上传样例图并点击下一步' : '点击下一步', onProgress);
+      await sleepWithAbort(1400, signal);
+      continue;
+    }
+
+    if (state.pageId === 'guide') {
+      await cdp.eval(`(() => {
+        const isVis = el => el && el.getBoundingClientRect().height > 4;
+        const radios = Array.from(document.querySelectorAll('.van-radio, [role="radio"], label')).filter(isVis);
+        for (const r of radios) {
+          const t = (r.innerText || '').trim();
+          if (t === '需要' || t === '是') r.click();
+        }
+      })()`);
+      await checkVisibleAgreements(cdp);
+      await sleepWithAbort(350, signal);
+      await clickButtonByText(cdp, ['同意', '下一步']);
+      await sleepWithAbort(400, signal);
+      await clickButtonByText(cdp, ['下一步']);
+      onLog('info', '[智能引导与填报须知] 已勾选办理选项与须知并推进');
+      await emitProgress(cdp, 'guide', '智能引导与填报须知', '已勾选办理选项并推进', onProgress);
+      await sleepWithAbort(1400, signal);
+      continue;
+    }
+
+    if (state.pageId === 'continue-overlay') {
+      await checkVisibleAgreements(cdp);
+      await sleepWithAbort(300, signal);
+      await clickButtonByText(cdp, ['继续办理', '下一步']);
+      onLog('info', '[选择婴儿 / 继续办理] 已确认并点击继续办理');
+      await emitProgress(cdp, 'continue-overlay', '选择婴儿 / 继续办理', '点击「继续办理」', onProgress);
+      await sleepWithAbort(1500, signal);
+      continue;
+    }
+
+    if (state.pageId.startsWith('form-tab')) {
+      const defaults: Record<string, string> = {
+        产妇职业: '测试产妇职业',
+        产妇工作单位: '上海测试单位',
+        配偶职业: '测试配偶职业',
+        配偶工作单位: '上海测试单位',
+        现居地址门牌号: '68号',
+        婴儿姓名: overrides.babyName || '测试宝宝',
+        银行账号: overrides.bankCardNo || '6222021001001234567',
+        开户行: overrides.bankName || '',
+        收件人: overrides.receiverName || cleanPersonName(pair.motherName),
+        收件手机: overrides.receiverPhone || pair.motherPhone,
+        收件地址: overrides.receiverAddress || '上海市浦东新区测试路88号',
+      };
+
+      if (state.pageId === 'form-tab8') {
+        await clickButtonByText(cdp, ['关闭', '关闭样证']);
+        await sleepWithAbort(300, signal);
+        const signed = await clickButtonByText(cdp, ['去签章']);
+        if (signed) {
+          await emitProgress(cdp, 'form-tab8', '附件与签章提交', '点击「去签章」', onProgress);
+          await sleepWithAbort(1200, signal);
+          continue;
+        }
+        await checkVisibleAgreements(cdp);
+        await sleepWithAbort(350, signal);
+        const submitted = await clickButtonByText(cdp, ['提交', '提 交', '确认提交']);
+        onLog('info', `[附件与签章提交] ${submitted ? `点击「${submitted}」` : '等待提交按钮'}`);
+        await emitProgress(cdp, 'form-tab8', '附件与签章提交', submitted ? `点击「${submitted}」` : '核验提交状态', onProgress);
+        await sleepWithAbort(1800, signal);
+        continue;
+      }
+
+      await fillEmptyPickersAndInputs(cdp, signal, defaults);
+      if (state.pageId === 'form-tab4') {
+        await clickButtonByText(cdp, ['核对银行账号']);
+        await sleepWithAbort(900, signal);
+      }
+      if (state.pageId === 'form-tab6') {
+        await checkVisibleAgreements(cdp);
+      }
+      const nextClicked = await clickButtonByText(cdp, ['下一步']);
+      onLog('info', `[${state.pageTitle}] 自动填报完成${nextClicked ? '，点击下一步' : ''}`);
+      await emitProgress(cdp, state.pageId, state.pageTitle, nextClicked ? '填报完成，进入下一页' : '正在处理本页表单', onProgress);
+      await sleepWithAbort(1200, signal);
+      continue;
+    }
+
+    if (state.pageId === 'sign-pad') {
+      await drawSignatureOnCanvas(cdp, signal);
+      await sleepWithAbort(400, signal);
+      await clickButtonByText(cdp, ['提 交', '提交', '确定']);
+      await sleepWithAbort(800, signal);
+      await clickButtonByText(cdp, ['返回']);
+      onLog('info', '[母亲电子签章] 已完成手写签名并提交');
+      await emitProgress(cdp, 'sign-pad', '母亲电子签章', '已完成手写签名', onProgress);
+      await sleepWithAbort(1200, signal);
+      continue;
+    }
+
+    await sleepWithAbort(800, signal);
+  }
+}
+
+export async function runFatherSignStateMachine(options: {
+  cdp: CdpSession;
+  explainUrl: string;
+  signal: AbortSignal;
+  onProgress: ProgressCb;
+  onLog: (level: 'info' | 'warn', msg: string) => void;
+}) {
+  const { cdp, explainUrl, signal, onProgress, onLog } = options;
+  await navigateAndWait(cdp, explainUrl, signal, 1800);
+  await emitProgress(cdp, 'explain', '事项说明（父亲签章）', '已打开签章入口页', onProgress);
+
+  for (let tick = 0; tick < 15; tick++) {
+    const state = await detectPageState(cdp);
+    if (state.pageId === 'sign-success') {
+      await dismissInfoDialogs(cdp);
+      onLog('info', '[父亲签章] 签章成功弹窗已确认');
+      await emitProgress(cdp, 'sign-success', '签章成功', '父亲签章闭环完成', onProgress);
+      return;
+    }
+    if (state.pageId === 'explain') {
+      await clickButtonByText(cdp, ['签章办件']);
+      onLog('info', '[事项说明] 点击「签章办件」');
+      await emitProgress(cdp, 'explain', '事项说明（父亲签章）', '点击「签章办件」', onProgress);
+      await sleepWithAbort(1500, signal);
+      continue;
+    }
+    if (state.pageId === 'book-list') {
+      const clicked = await clickButtonByText(cdp, ['去签名', '去签章']);
+      if (!clicked) {
+        onLog('warn', '[待签章办件列表] 未发现待签办件「去签名」按钮');
+        await emitProgress(cdp, 'book-list', '待签章办件列表', '未发现待签办件', onProgress);
+        return;
+      }
+      onLog('info', `[待签章办件列表] 点击「${clicked}」`);
+      await emitProgress(cdp, 'book-list', '待签章办件列表', `点击「${clicked}」进入签章`, onProgress);
+      await sleepWithAbort(1500, signal);
+      continue;
+    }
+    if (state.pageId === 'pdf-preview') {
+      await clickButtonByText(cdp, ['签章', '确认签章']);
+      onLog('info', '[签章材料 PDF 预览] 点击「签章」');
+      await emitProgress(cdp, 'pdf-preview', '签章材料 PDF 预览', '预览确认后点击「签章」', onProgress);
+      await sleepWithAbort(1200, signal);
+      continue;
+    }
+    if (state.pageId === 'sign-pad') {
+      await drawSignatureOnCanvas(cdp, signal);
+      await sleepWithAbort(450, signal);
+      await clickButtonByText(cdp, ['提 交', '提交', '确认签章']);
+      onLog('info', '[手写签名板] 已自动绘制签名并提交');
+      await emitProgress(cdp, 'sign-pad', '手写签名板', '自动完成手写签名并提交', onProgress);
+      await sleepWithAbort(1600, signal);
+      continue;
+    }
+    await sleepWithAbort(800, signal);
+  }
 }

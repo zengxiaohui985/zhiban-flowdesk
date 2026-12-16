@@ -246,6 +246,17 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     if (!run) throw new AppError('NOT_FOUND', '未找到该测试记录', 404);
     return c.json(ok(run));
   });
+  app.get('/api/birth-e2e/runs/:id/screen', c => {
+    const frame = birthE2e.getScreenFrame(c.req.param('id'));
+    if (!frame) return c.body(null, 404);
+    return new Response(frame as Uint8Array<ArrayBuffer>, {
+      headers: {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
   app.delete('/api/birth-e2e/runs/:id', c => { store.removeBirthE2eRun(c.req.param('id')); return c.json(ok(null)); });
   app.post('/api/birth-e2e/start', async c => c.json(ok(birthE2e.start(await input(c.req, birthE2eStartInput))), 201));
   app.post('/api/birth-e2e/stop', c => c.json(ok(birthE2e.stop())));
