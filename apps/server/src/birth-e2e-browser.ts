@@ -542,20 +542,26 @@ export async function detectPageState(cdp: CdpSession): Promise<DetectedPageStat
         pageId = 'sign-pad';
         pageTitle = '母亲电子签章';
       } else {
-        // 1. 仅从顶部步骤条可视区域（y < 145 且在屏幕宽度内）提取真正激活的 Tab
+        // 1. 优先匹配真实组件类名 .tb-scene-form__tab-item.actived，其次兜底其他激活类
         const tabKeywords = /基本信息|落户|社保卡|医保参保|生育保险|育儿补贴|互助基金|少儿住院|物流|邮寄|附件|签章/;
-        const topActiveByClass = Array.from(
-          document.querySelectorAll('.van-tab--active, .active, .is-active, .current, [aria-selected="true"], .step-active, .tab-active'),
-        )
-          .filter(el => {
-            if (!isVis(el)) return false;
-            const cls = typeof el.className === 'string' ? el.className : '';
-            if (/inactive|unactive|disabled/i.test(cls)) return false;
-            const r = el.getBoundingClientRect();
-            return r.top < 145 && r.left >= -4 && r.right <= window.innerWidth + 4 && r.height > 16 && r.height < 110 && r.width < 200;
-          })
+        const exactSceneTab = Array.from(document.querySelectorAll('.tb-scene-form__tab-item.actived'))
+          .filter(isVis)
           .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim())
-          .filter(t => t && t.length <= 24 && tabKeywords.test(t));
+          .filter(t => t && tabKeywords.test(t));
+        const topActiveByClass = exactSceneTab.length > 0
+          ? exactSceneTab
+          : Array.from(
+              document.querySelectorAll('.van-tab--active, .active, .actived, .is-active, .current, [aria-selected="true"], .step-active, .tab-active'),
+            )
+              .filter(el => {
+                if (!isVis(el)) return false;
+                const cls = typeof el.className === 'string' ? el.className : '';
+                if (/inactive|unactive|disabled/i.test(cls)) return false;
+                const r = el.getBoundingClientRect();
+                return r.top < 145 && r.left >= -4 && r.right <= window.innerWidth + 4 && r.height > 16 && r.height < 110 && r.width < 200;
+              })
+              .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim())
+              .filter(t => t && t.length <= 24 && tabKeywords.test(t));
 
         // 视觉兜底：顶部步骤胶囊中，激活态带有非透明、非白色的底色（如金色/米色）
         const isColoredBg = bg => {
@@ -797,190 +803,230 @@ async function fillEmptyPickersAndInputs(
   cdp: CdpSession,
   signal: AbortSignal,
   defaults: Record<string, string>,
+  onAction?: (text: string) => Promise<void>,
 ): Promise<number> {
   let filled = 0;
-  const triedPickerKeys = new Set<string>();
 
-  // 每次进入新扫描先滚回顶部，确保首屏必填项（如产妇职业、产妇文化程度）优先处理
-  await cdp.eval(`(() => {
-    const scrollables = Array.from(document.querySelectorAll('div, main, section')).filter(el => {
-      const s = getComputedStyle(el);
-      return (s.overflowY === 'auto' || s.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 40 && el.clientHeight > 240;
-    });
-    const target = scrollables.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement || document.documentElement;
-    if (target) target.scrollTop = 0;
-  })()`);
-  await sleepWithAbort(200, signal);
-
-  // 支持在长表单内分段滚动扫描，确保首屏之下的必填项也能被识别并填报
-  for (let scrollPass = 0; scrollPass < 4; scrollPass++) {
-    // 1. 按语义填充空白文本输入框（不覆盖已预填值）
-    for (const [labelKw, val] of Object.entries(defaults)) {
-      if (val) {
-        const ok = await fillInputByLabel(cdp, [labelKw], val, true);
-        if (ok) filled += 1;
+  // 1. 全量扫描当前 Tab 下所有未填的普通文本框（不受当前滚动视口限制，自动 scrollIntoView 后填入）
+  for (const [labelKw, val] of Object.entries(defaults)) {
+    if (val) {
+      const ok = await fillInputByLabel(cdp, [labelKw], val, true);
+      if (ok) {
+        filled += 1;
+        if (onAction) await onAction(`已填写「${labelKw}」`);
       }
     }
+  }
 
-    // 2. 兜底填充剩余带 * 标记的空白必填文本框
-    const extraFilled = await cdp.eval<number>(`(() => {
-      const isVis = el => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 4 && r.height > 4 && r.top >= 110 && r.bottom <= window.innerHeight - 40;
-      };
-      const setNative = (input, v) => {
-        const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-        if (setter) setter.call(input, v);
-        else input.value = v;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        input.dispatchEvent(new Event('blur', { bubbles: true }));
-      };
-      let count = 0;
-      const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea'))
-        .filter(el => isVis(el) && !el.readOnly && !el.disabled && !String(el.value || '').trim());
-      for (const input of inputs) {
-        let cur = input.parentElement;
-        let ctx = '';
-        for (let d = 0; cur && d < 5; d++, cur = cur.parentElement) {
-          const t = (cur.innerText || '').replace(/\\s+/g, ' ').trim();
-          if (t && t.length <= 120) { ctx = t; break; }
-        }
-        const ph = input.getAttribute('placeholder') || '';
-        if (!ctx.includes('*') && !/请输入/.test(ph)) continue;
-        let fallback = '测试填写';
-        if (/手机|电话/.test(ctx)) fallback = '13800138000';
-        else if (/邮编/.test(ctx)) fallback = '200000';
-        else if (/门牌|室|号/.test(ctx)) fallback = '68号101室';
-        else if (/单位/.test(ctx)) fallback = '上海测试单位';
-        else if (/职业/.test(ctx)) fallback = '专业技术人员';
-        setNative(input, fallback);
+  // 2. 兜底填充剩余带 * 或「请输入」的空白必填文本框
+  const extraLabels = await cdp.eval<string[]>(`(() => {
+    const isRendered = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const setNative = (input, v) => {
+      const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(input, v);
+      else input.value = v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.dispatchEvent(new Event('blur', { bubbles: true }));
+    };
+    const done = [];
+    const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea'))
+      .filter(el => isRendered(el) && !el.readOnly && !el.disabled && !String(el.value || '').trim());
+    for (const input of inputs) {
+      let cur = input.parentElement;
+      let ctx = '';
+      for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+        const t = (cur.innerText || '').replace(/\\s+/g, ' ').trim();
+        if (t && t.length <= 120) { ctx = t; break; }
+      }
+      const ph = input.getAttribute('placeholder') || '';
+      if (!ctx.includes('*') && !/请输入/.test(ph)) continue;
+      let fallback = '测试填写';
+      if (/手机|电话/.test(ctx)) fallback = '13800138000';
+      else if (/邮编/.test(ctx)) fallback = '200000';
+      else if (/门牌|室|号/.test(ctx)) fallback = '68号101室';
+      else if (/单位/.test(ctx)) fallback = '上海测试单位';
+      else if (/职业/.test(ctx)) fallback = '专业技术人员';
+      input.scrollIntoView({ block: 'center', behavior: 'instant' });
+      setNative(input, fallback);
+      done.push(ctx.replace(/\\*/g, '').trim().slice(0, 16) || '必填项');
+    }
+    return done;
+  })()`);
+  if (Array.isArray(extraLabels) && extraLabels.length > 0) {
+    filled += extraLabels.length;
+    if (onAction) await onAction(`已补全文本框：${extraLabels.slice(0, 2).join('、')}`);
+  }
+
+  // 3. 兜底勾选未选中的单选组（van-radio-group）
+  const radioFilled = await cdp.eval<number>(`(() => {
+    const isRendered = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    let count = 0;
+    const groups = Array.from(document.querySelectorAll('.van-radio-group')).filter(isRendered);
+    for (const g of groups) {
+      if (g.querySelector('.van-radio__icon--checked, [aria-checked="true"]')) continue;
+      const first = Array.from(g.querySelectorAll('.van-radio')).find(isRendered);
+      if (first) {
+        first.scrollIntoView({ block: 'center', behavior: 'instant' });
+        first.click();
         count += 1;
       }
-      return count;
+    }
+    return count;
+  })()`);
+  filled += radioFilled || 0;
+
+  // 4. 按 DOM 顺序逐个处理 Vant 只读下拉选择器（如 产妇文化程度 → 配偶文化程度 → 现居地址区 → 现居地址街道）
+  // 关键：通过 scrollIntoView 滚到可视区中心 + 单次 CDP 真实坐标点击（避免双 click 误关弹窗）
+  const triedPickerLabels = new Set<string>();
+  for (let round = 0; round < 16; round++) {
+    const nextPicker = await cdp.eval<{ found: boolean; label: string; x: number; y: number }>(`(() => {
+      const tried = new Set(${JSON.stringify([...triedPickerLabels])});
+      const isRendered = el => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+      };
+      const getLabel = el => {
+        let cur = el.parentElement;
+        for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+          const t = (cur.innerText || '').replace(/\\s+/g, ' ').replace(/\\*/g, '').trim();
+          if (t && t !== '请选择' && t.length <= 60) return t;
+        }
+        return '下拉项';
+      };
+      const inputs = Array.from(document.querySelectorAll('input[readonly].van-field__control, input[readonly][placeholder*="请选择"]'))
+        .filter(el => isRendered(el) && !el.disabled && !String(el.value || '').trim());
+      const target = inputs.find(el => !tried.has(getLabel(el)));
+      if (!target) return { found: false, label: '', x: 0, y: 0 };
+      const label = getLabel(target);
+      target.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = target.getBoundingClientRect();
+      return {
+        found: true,
+        label,
+        x: Math.round(r.left + Math.min(r.width * 0.5, 160)),
+        y: Math.round(r.top + r.height * 0.5),
+      };
     })()`);
-    filled += extraFilled || 0;
 
-    // 3. 依次点击「请选择」类型的下拉选择器，仅在真实选中变更后才计数
-    for (let round = 0; round < 6; round++) {
-      const openInfo = await cdp.eval<{ opened: boolean; key: string; beforeCount: number }>(`(() => {
-        const tried = new Set(${JSON.stringify([...triedPickerKeys])});
+    if (!nextPicker?.found) break;
+    triedPickerLabels.add(nextPicker.label);
+    if (onAction) await onAction(`正在选择「${nextPicker.label}」`);
+
+    await sleepWithAbort(180, signal);
+    // 重新读取滚动稳定后的坐标，发起单次真实 CDP 鼠标点击
+    const coords = await cdp.eval<{ x: number; y: number } | null>(`(() => {
+      const targetLabel = ${JSON.stringify(nextPicker.label)};
+      const isRendered = el => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+      };
+      const getLabel = el => {
+        let cur = el.parentElement;
+        for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+          const t = (cur.innerText || '').replace(/\\s+/g, ' ').replace(/\\*/g, '').trim();
+          if (t && t !== '请选择' && t.length <= 60) return t;
+        }
+        return '下拉项';
+      };
+      const el = Array.from(document.querySelectorAll('input[readonly].van-field__control, input[readonly][placeholder*="请选择"]'))
+        .find(item => isRendered(item) && !String(item.value || '').trim() && getLabel(item) === targetLabel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + Math.min(r.width * 0.5, 160)), y: Math.round(r.top + r.height * 0.5) };
+    })()`);
+
+    const clickX = coords?.x ?? nextPicker.x;
+    const clickY = coords?.y ?? nextPicker.y;
+    await dispatchPointerAction(cdp, { type: 'click', x: clickX, y: clickY });
+    await sleepWithAbort(580, signal);
+
+    // 在弹出的 Vant Picker / Cascader / ActionSheet 中完成真实坐标点选与确认（最多 3 层级联）
+    for (let level = 0; level < 3; level++) {
+      const action = await cdp.eval<{ kind: 'none' | 'confirm' | 'option'; x: number; y: number } | null>(`(() => {
         const isVis = el => {
           if (!el) return false;
           const r = el.getBoundingClientRect();
           const s = getComputedStyle(el);
-          return r.width > 4 && r.height > 4 && r.top >= 110 && r.bottom <= window.innerHeight - 40 && s.display !== 'none' && s.visibility !== 'hidden';
+          return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
         };
-        const getCtx = el => {
-          let cur = el.parentElement;
-          for (let d = 0; cur && d < 5; d++, cur = cur.parentElement) {
-            const t = (cur.innerText || '').replace(/\\s+/g, ' ').trim();
-            if (t && t.length > 3 && t.length <= 80) return t;
-          }
-          return (el.innerText || el.getAttribute?.('placeholder') || '').trim();
-        };
-        const raw = Array.from(document.querySelectorAll('input[readonly], .van-field__control, .van-cell--clickable, span, div')).filter(el => {
-          if (!isVis(el)) return false;
-          if (el.tagName !== 'INPUT' && el.children.length > 1) return false;
-          const val = (el.value || el.innerText || '').trim();
-          const ph = el.getAttribute?.('placeholder') || '';
-          return (!val && /请选择/.test(ph)) || /^请选择$/.test(val);
-        });
-        const beforeCount = raw.length;
-        const targetEl = raw.find(el => !tried.has(getCtx(el)));
-        if (!targetEl) return { opened: false, key: '', beforeCount };
-        const key = getCtx(targetEl);
-        const clickTarget = targetEl.closest('.van-cell, .van-field, [role="button"]') || targetEl;
-        clickTarget.scrollIntoView({ block: 'center', behavior: 'instant' });
-        targetEl.click();
-        if (clickTarget !== targetEl) clickTarget.click();
-        return { opened: true, key, beforeCount };
-      })()`);
-      if (!openInfo?.opened) break;
-      triedPickerKeys.add(openInfo.key);
-      await sleepWithAbort(480, signal);
-
-      const picked = await cdp.eval<boolean>(`(() => {
-        const isVis = el => {
-          if (!el) return false;
+        const center = el => {
           const r = el.getBoundingClientRect();
-          const s = getComputedStyle(el);
-          return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
         };
-        const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-cascader, .van-picker, .van-action-sheet, [class*="picker"], [class*="popup"], [class*="drawer"]'))
+        const popups = Array.from(document.querySelectorAll('.van-popup--bottom, .van-popup, .van-picker, .van-cascader, .van-action-sheet'))
           .filter(el => isVis(el) && !el.classList.contains('van-dialog') && !el.classList.contains('van-overlay'));
-        const popup = popups.find(el => {
-          const r = el.getBoundingClientRect();
-          return r.height >= 120 && r.bottom >= window.innerHeight - 60;
-        }) || popups[0];
-        if (!popup) return false;
+        const popup = popups.sort((a, b) => Number(getComputedStyle(b).zIndex || 0) - Number(getComputedStyle(a).zIndex || 0))[0];
+        if (!popup) return { kind: 'none', x: 0, y: 0 };
 
-        // 先尝试点击非滚轮列表的第一项可选项
+        // 1) 滚轮选择器（van-picker）：默认已定位第一项，直接点「确认 / 完成」
         const hasWheel = Boolean(popup.querySelector('.van-picker-column, .van-picker__columns'));
-        if (!hasWheel) {
-          const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-action-sheet__item, .van-cell, li, [role="option"]'))
-            .find(el => isVis(el) && !/^(请选择|取消|关闭|清空)$/.test((el.innerText || '').trim()));
-          if (opt) opt.click();
+        const confirmBtn = Array.from(popup.querySelectorAll('.van-picker__confirm, button, span, div, a'))
+          .find(el => isVis(el) && el.children.length === 0 && /^(确认|确定|完成)$/.test((el.innerText || '').trim()));
+        if (hasWheel && confirmBtn) {
+          return { kind: 'confirm', ...center(confirmBtn) };
         }
-        // 查找「完成 / 确定 / 确认」按钮（兼容 button / span / div / a）
-        const confirm = Array.from(popup.querySelectorAll('button, .van-picker__confirm, span, div, a'))
-          .find(el => isVis(el) && el.children.length === 0 && /^(完成|确定|确认)$/.test((el.innerText || '').trim()));
-        if (confirm) {
-          confirm.click();
-          return true;
-        }
-        if (hasWheel) {
-          const wheelItem = Array.from(popup.querySelectorAll('.van-picker-column__item')).find(isVis);
-          if (wheelItem) {
-            wheelItem.click();
-            return true;
-          }
-        }
-        return !hasWheel;
-      })()`);
-      await sleepWithAbort(360, signal);
 
-      if (picked) {
-        // 二次核验：确认页面上剩余「请选择」数量真实减少，避免虚假计数
-        const afterCount = await cdp.eval<number>(`(() => {
-          const isVis = el => {
-            if (!el) return false;
-            const r = el.getBoundingClientRect();
-            const s = getComputedStyle(el);
-            return r.width > 4 && r.height > 4 && r.top >= 110 && r.bottom <= window.innerHeight - 40 && s.display !== 'none' && s.visibility !== 'hidden';
-          };
-          return Array.from(document.querySelectorAll('input[readonly], .van-field__control, .van-cell--clickable, span, div')).filter(el => {
+        // 2) 级联 / 列表选择器：点第一项有效选项
+        const opt = Array.from(popup.querySelectorAll('.van-cascader__option, .van-action-sheet__item, .van-cell, li, [role="option"]'))
+          .find(el => {
             if (!isVis(el)) return false;
-            if (el.tagName !== 'INPUT' && el.children.length > 1) return false;
-            const val = (el.value || el.innerText || '').trim();
-            const ph = el.getAttribute?.('placeholder') || '';
-            return (!val && /请选择/.test(ph)) || /^请选择$/.test(val);
-          }).length;
-        })()`);
-        if (typeof afterCount === 'number' && afterCount < openInfo.beforeCount) {
-          filled += 1;
+            const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+            return t && !/^(请选择|取消|关闭|清空|确认|确定|完成)$/.test(t);
+          });
+        if (opt) {
+          return { kind: 'option', ...center(opt) };
         }
-      }
+
+        if (confirmBtn) {
+          return { kind: 'confirm', ...center(confirmBtn) };
+        }
+        return { kind: 'none', x: 0, y: 0 };
+      })()`);
+
+      if (!action || action.kind === 'none') break;
+      await dispatchPointerAction(cdp, { type: 'click', x: action.x, y: action.y });
+      await sleepWithAbort(420, signal);
+      if (action.kind === 'confirm') break;
     }
 
-    // 4. 向下滚动表单容器检查下一屏，如已到底则结束
-    const scrolled = await cdp.eval<boolean>(`(() => {
-      const scrollables = Array.from(document.querySelectorAll('div, main, section')).filter(el => {
-        const s = getComputedStyle(el);
-        return (s.overflowY === 'auto' || s.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 40 && el.clientHeight > 240;
-      });
-      const target = scrollables.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement || document.documentElement;
-      if (!target) return false;
-      const before = target.scrollTop;
-      if (before + target.clientHeight >= target.scrollHeight - 16) return false;
-      target.scrollTop = before + Math.round(target.clientHeight * 0.72);
-      return target.scrollTop > before + 10;
+    // 核验该字段的 input.value 是否真的已经填上非空值
+    const selectedValue = await cdp.eval<string>(`(() => {
+      const targetLabel = ${JSON.stringify(nextPicker.label)};
+      const getLabel = el => {
+        let cur = el.parentElement;
+        for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+          const t = (cur.innerText || '').replace(/\\s+/g, ' ').replace(/\\*/g, '').trim();
+          if (t && t !== '请选择' && t.length <= 60) return t;
+        }
+        return '下拉项';
+      };
+      const el = Array.from(document.querySelectorAll('input[readonly].van-field__control, input[readonly][placeholder*="请选择"]'))
+        .find(item => getLabel(item) === targetLabel);
+      return String(el?.value || '').trim();
     })()`);
-    if (!scrolled) break;
-    await sleepWithAbort(260, signal);
+
+    if (selectedValue) {
+      filled += 1;
+      if (onAction) await onAction(`已选择「${nextPicker.label}」= ${selectedValue}`);
+    }
   }
+
   return filled;
 }
 
@@ -1258,7 +1304,9 @@ export async function runMotherFormStateMachine(options: {
         continue;
       }
 
-      const filledCount = await fillEmptyPickersAndInputs(cdp, signal, defaults);
+      const filledCount = await fillEmptyPickersAndInputs(cdp, signal, defaults, async actionText => {
+        await emitProgress(cdp, state.pageId, state.pageTitle, actionText, onProgress);
+      });
       if (filledCount > 0 && retries < 3) {
         pageRetries.set(state.pageId, 1);
       }
