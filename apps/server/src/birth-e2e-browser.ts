@@ -731,12 +731,23 @@ async function clickButtonByText(cdp: CdpSession, texts: string[]): Promise<stri
       const s = getComputedStyle(el);
       return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
     };
-    const els = Array.from(document.querySelectorAll('button, [role="button"], .van-button, .list-btn, .btn, a')).filter(isVis);
+    const els = Array.from(document.querySelectorAll('button, [role="button"], .van-button, .list-btn, .btn, .bank-verify-btn, [class*="-btn"], [class*="btn-"], a')).filter(isVis);
     for (const kw of targets) {
-      const exact = els.find(el => !el.disabled && (el.innerText || el.textContent || '').replace(/\\s+/g, '') === kw.replace(/\\s+/g, ''));
+      const cleanKw = kw.replace(/\\s+/g, '');
+      const exact = els.find(el => !el.disabled && (el.innerText || el.textContent || '').replace(/\\s+/g, '') === cleanKw);
       if (exact) {
         exact.scrollIntoView({ block: 'center', behavior: 'instant' });
         exact.click();
+        return kw;
+      }
+    }
+    const leafEls = Array.from(document.querySelectorAll('div, span')).filter(el => isVis(el) && el.children.length === 0);
+    for (const kw of targets) {
+      const cleanKw = kw.replace(/\\s+/g, '');
+      const exactLeaf = leafEls.find(el => (el.innerText || el.textContent || '').replace(/\\s+/g, '') === cleanKw);
+      if (exactLeaf) {
+        exactLeaf.scrollIntoView({ block: 'center', behavior: 'instant' });
+        exactLeaf.click();
         return kw;
       }
     }
@@ -1404,8 +1415,20 @@ export async function runMotherFormStateMachine(options: {
         pageRetries.set(state.pageId, 1);
       }
       if (state.pageId === 'form-tab4') {
-        await clickButtonByText(cdp, ['核对银行账号']);
-        await sleepWithAbort(900, signal);
+        const verified = await clickButtonByText(cdp, ['核对银行账号', '银行卡核验']);
+        if (verified) {
+          onLog('info', `[产妇生育保险待遇] 已点击「${verified}」`);
+          await emitProgress(cdp, state.pageId, state.pageTitle, `点击「${verified}」核验银行卡`, onProgress);
+          await sleepWithAbort(1400, signal);
+          const postVerifyState = await detectPageState(cdp);
+          if (postVerifyState.hasDialog && !isErrorDialogText(postVerifyState.dialogText)) {
+            const dismissed = await dismissInfoDialogs(cdp);
+            if (dismissed) {
+              await emitProgress(cdp, state.pageId, state.pageTitle, `银行卡核验提示已确认（${dismissed}）`, onProgress);
+              await sleepWithAbort(500, signal);
+            }
+          }
+        }
       }
       if (state.pageId === 'form-tab6') {
         await checkVisibleAgreements(cdp);
