@@ -87,28 +87,46 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
 
       <div className="results-stack">
         <Section title="生成 Token 与免登">
-          <div style={{ display: 'grid', gap: 18, maxWidth: 760 }}>
+          <div style={{ display: 'grid', gap: 16 }}>
+            <div className="configuration-grid" style={{ gap: '16px 18px' }}>
+              <div>
+                <div className="muted" style={{ marginBottom: 8 }}>选择账号</div>
+                <Select
+                  style={{ width: '100%' }}
+                  showSearch={{ optionFilterProp: 'searchText' }}
+                  value={isCustom ? '__custom__' : selectedAccount.id}
+                  onChange={value => { setSelectedId(value); setError(''); setResult(null); }}
+                  options={[
+                    { value: '__custom__', label: '自定义输入用户 ID', searchText: '自定义 custom' },
+                    ...accounts.map(acc => ({
+                      value: acc.id,
+                      label: `${acc.name} · ${acc.userType === 'smzy' ? '个人' : '法人'} · ${acc.userId}`,
+                      searchText: `${acc.name} ${acc.userId} ${acc.userType}`,
+                    })),
+                  ]}
+                />
+              </div>
 
-            <div>
-              <div className="muted" style={{ marginBottom: 8 }}>选择账号</div>
-              <Select
-                style={{ width: '100%' }}
-                showSearch={{ optionFilterProp: 'searchText' }}
-                value={isCustom ? '__custom__' : selectedAccount.id}
-                onChange={value => { setSelectedId(value); setError(''); setResult(null); }}
-                options={[
-                  { value: '__custom__', label: '自定义输入用户 ID', searchText: '自定义 custom' },
-                  ...accounts.map(acc => ({
-                    value: acc.id,
-                    label: `${acc.name} · ${acc.userType === 'smzy' ? '个人' : '法人'} · ${acc.userId}`,
-                    searchText: `${acc.name} ${acc.userId} ${acc.userType}`,
-                  })),
-                ]}
-              />
+              <div>
+                <div className="muted" style={{ marginBottom: 8 }}>跳转地址（选填）</div>
+                <Select
+                  style={{ width: '100%' }}
+                  allowClear
+                  showSearch={{ optionFilterProp: 'searchText' }}
+                  placeholder={envUrls.length ? '不选则默认跳转首页' : '当前环境与身份下暂无已维护地址'}
+                  value={selectedUrl ? selectedUrl.id : undefined}
+                  onChange={value => { setSelectedUrlId(value || ''); setResult(null); }}
+                  options={envUrls.map(item => ({
+                    value: item.id,
+                    label: item.name,
+                    searchText: `${item.name} ${item.url}`,
+                  }))}
+                />
+              </div>
             </div>
 
             {isCustom ? (
-              <div className="configuration-grid">
+              <div className="configuration-grid" style={{ gap: '16px 18px' }}>
                 <div>
                   <div className="muted" style={{ marginBottom: 6 }}>用户 ID</div>
                   <Input
@@ -141,23 +159,6 @@ export function LoginHelperPage({ accounts, urls = [] }: { accounts: LoginAccoun
                 <span className="mono">{selectedAccount.userId}</span>
               </div>
             )}
-
-            <div>
-              <div className="muted" style={{ marginBottom: 8 }}>跳转地址（选填）</div>
-              <Select
-                style={{ width: '100%' }}
-                allowClear
-                showSearch={{ optionFilterProp: 'searchText' }}
-                placeholder={envUrls.length ? '不选则默认跳转首页' : '当前环境与身份下暂无已维护地址'}
-                value={selectedUrl ? selectedUrl.id : undefined}
-                onChange={value => { setSelectedUrlId(value || ''); setResult(null); }}
-                options={envUrls.map(item => ({
-                  value: item.id,
-                  label: item.name,
-                  searchText: `${item.name} ${item.url}`,
-                }))}
-              />
-            </div>
 
             <Space wrap>
               <Button type="primary" icon={<LoginOutlined aria-hidden />} loading={busy} onClick={() => void run(true)}>
