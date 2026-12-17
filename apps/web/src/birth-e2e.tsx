@@ -12,7 +12,6 @@ import {
   DownOutlined,
   EditOutlined,
   ExclamationCircleOutlined,
-  ExperimentOutlined,
   EyeOutlined,
   FileSearchOutlined,
   FormOutlined,
@@ -805,7 +804,17 @@ export function BirthE2ePage({
         <>
           <div className="page-title">
             <h1>全流程测试</h1>
-            <Space size={8}>
+            <Space size={10} wrap>
+              <Segmented
+                className="env-segmented"
+                value={env}
+                disabled={isRunning}
+                onChange={value => handleSelectEnv(value as LoginEnv)}
+                options={[
+                  { label: '测试环境', value: 'test' },
+                  { label: '生产环境', value: 'production' },
+                ]}
+              />
               {isRunning && inspectedRun && (
                 <Button
                   type="primary"
@@ -826,55 +835,10 @@ export function BirthE2ePage({
           </div>
 
           <div className="e2e-hero-panel">
-            {/* 1. 验证环境（2 卡片） */}
+            {/* 1. 验证模块（紧凑串联流程胶囊条） */}
             <div className="e2e-setup-section">
               <div className="e2e-setup-section-head">
                 <span className="e2e-setup-step-badge">01</span>
-                <strong>验证环境</strong>
-              </div>
-              <div className="e2e-env-cards">
-                <button
-                  type="button"
-                  disabled={isRunning}
-                  className={`e2e-choice-card is-env-test ${env === 'test' ? 'is-selected' : ''}`}
-                  onClick={() => handleSelectEnv('test')}
-                >
-                  <div className="e2e-choice-card-top">
-                    <span className="e2e-choice-icon is-blue">
-                      <ExperimentOutlined />
-                    </span>
-                    <div className="e2e-choice-title-wrap">
-                      <strong>测试环境</strong>
-                      <Tag color="blue" style={{ marginInlineEnd: 0 }}>默认</Tag>
-                    </div>
-                    {env === 'test' && <CheckCircleFilled className="e2e-choice-check" />}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isRunning}
-                  className={`e2e-choice-card is-env-prod ${env === 'production' ? 'is-selected' : ''}`}
-                  onClick={() => handleSelectEnv('production')}
-                >
-                  <div className="e2e-choice-card-top">
-                    <span className="e2e-choice-icon is-amber">
-                      <SafetyOutlined />
-                    </span>
-                    <div className="e2e-choice-title-wrap">
-                      <strong>生产环境</strong>
-                      <Tag color="warning" style={{ marginInlineEnd: 0 }}>安全护栏</Tag>
-                    </div>
-                    {env === 'production' && <CheckCircleFilled className="e2e-choice-check is-amber" />}
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* 2. 验证模块（3 枚可多选卡片 + 1 个全流程快捷键） */}
-            <div className="e2e-setup-section">
-              <div className="e2e-setup-section-head">
-                <span className="e2e-setup-step-badge">02</span>
                 <strong>验证模块</strong>
                 <span className="muted">
                   已选 {enabledStages.length} / {ALL_BIRTH_E2E_MODULES.length}
@@ -890,19 +854,19 @@ export function BirthE2ePage({
                   </Button>
                 </div>
               </div>
-              <div className="e2e-mode-cards">
-                {MODULE_META.map(item => {
+              <div className="e2e-flow-stepper">
+                {MODULE_META.map((item, idx) => {
                   const selected = enabledStageSet.has(item.key);
                   return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      disabled={isRunning}
-                      className={`e2e-choice-card ${selected ? 'is-selected' : ''}`}
-                      onClick={() => handleToggleModule(item.key)}
-                    >
-                      <div className="e2e-choice-card-top">
-                        <span className={`e2e-choice-icon ${item.iconTone}`}>
+                    <div key={item.key} className="e2e-flow-step-wrap">
+                      {idx > 0 && <span className="e2e-flow-arrow" aria-hidden>→</span>}
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        className={`e2e-flow-pill ${selected ? 'is-selected' : ''}`}
+                        onClick={() => handleToggleModule(item.key)}
+                      >
+                        <span className={`e2e-flow-pill-icon ${item.iconTone}`}>
                           {item.key === 'father_auth' ? (
                             <FormOutlined />
                           ) : item.key === 'mother_submit' ? (
@@ -911,110 +875,125 @@ export function BirthE2ePage({
                             <HighlightOutlined />
                           )}
                         </span>
-                        <div className="e2e-choice-title-wrap">
-                          <strong>{item.code} {item.title}</strong>
-                        </div>
-                        {selected && <CheckCircleFilled className="e2e-choice-check" />}
-                      </div>
-                    </button>
+                        <span className="e2e-flow-pill-code mono">{item.code}</span>
+                        <strong className="e2e-flow-pill-title">{item.title}</strong>
+                        <span className={`e2e-flow-pill-check ${selected ? 'is-checked' : ''}`}>
+                          {selected ? '✓' : ''}
+                        </span>
+                      </button>
+                    </div>
                   );
                 })}
               </div>
             </div>
 
-            {/* 3. 验证账号（卡片网格） */}
+            {/* 2. 验证账号（标题栏右侧新增按钮 + 紧凑账号卡） */}
             <div className="e2e-setup-section">
               <div className="e2e-setup-section-head">
-                <span className="e2e-setup-step-badge">03</span>
+                <span className="e2e-setup-step-badge">02</span>
                 <strong>验证账号</strong>
+                <span className="muted">{pairs.length} 组</span>
+                <div className="e2e-matter-actions">
+                  <Button
+                    size="small"
+                    type="link"
+                    icon={<PlusOutlined />}
+                    disabled={isRunning}
+                    onClick={() => {
+                      setEditingPair(null);
+                      setPairModalOpen(true);
+                    }}
+                  >
+                    新增账号
+                  </Button>
+                </div>
               </div>
-              <div className="e2e-pair-cards">
-                {pairs.map(pair => {
-                  const selected = selectedPairId === pair.id;
-                  const missing = getMissingBirthE2eFillFields(pair.fillData);
-                  const totalReq = BIRTH_E2E_REQUIRED_FILL_FIELDS.length;
-                  return (
-                    <div
-                      key={pair.id}
-                      role="button"
-                      tabIndex={0}
-                      className={`e2e-pair-card ${selected ? 'is-selected' : ''}`}
-                      onClick={() => !isRunning && setSelectedPairId(pair.id)}
-                      onKeyDown={e => {
-                        if (!isRunning && (e.key === 'Enter' || e.key === ' ')) {
-                          e.preventDefault();
-                          setSelectedPairId(pair.id);
-                        }
-                      }}
-                    >
-                      <div className="e2e-pair-card-head">
-                        <div className="e2e-pair-card-title">
-                          <strong>{pair.name}</strong>
-                          {pair.regionTag && <Tag style={{ marginInlineEnd: 0 }}>{pair.regionTag}</Tag>}
-                        </div>
-                        <Space size={4} onClick={e => e.stopPropagation()}>
+              {pairs.length === 0 ? (
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  className="e2e-pair-empty-bar"
+                  onClick={() => {
+                    setEditingPair(null);
+                    setPairModalOpen(true);
+                  }}
+                >
+                  <PlusOutlined />
+                  <span>暂无验证账号，点击新增夫妻测试账号</span>
+                </button>
+              ) : (
+                <div className="e2e-pair-cards">
+                  {pairs.map(pair => {
+                    const selected = selectedPairId === pair.id;
+                    const missing = getMissingBirthE2eFillFields(pair.fillData);
+                    const totalReq = BIRTH_E2E_REQUIRED_FILL_FIELDS.length;
+                    return (
+                      <div
+                        key={pair.id}
+                        role="button"
+                        tabIndex={0}
+                        className={`e2e-pair-card ${selected ? 'is-selected' : ''}`}
+                        onClick={() => !isRunning && setSelectedPairId(pair.id)}
+                        onKeyDown={e => {
+                          if (!isRunning && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            setSelectedPairId(pair.id);
+                          }
+                        }}
+                      >
+                        <div className="e2e-pair-card-head">
+                          <div className="e2e-pair-card-title">
+                            <span className={`e2e-pair-radio ${selected ? 'is-checked' : ''}`} />
+                            <strong>{pair.name}</strong>
+                            {pair.regionTag && <Tag style={{ marginInlineEnd: 0 }}>{pair.regionTag}</Tag>}
+                          </div>
                           <Tooltip title="编辑验证账号与表单预填数据">
                             <Button
                               type="text"
                               size="small"
                               icon={<EditOutlined />}
                               disabled={isRunning}
-                              onClick={() => {
+                              onClick={e => {
+                                e.stopPropagation();
                                 setEditingPair(pair);
                                 setPairModalOpen(true);
                               }}
                             />
                           </Tooltip>
-                          {selected && <CheckCircleFilled className="e2e-choice-check" />}
-                        </Space>
-                      </div>
+                        </div>
 
-                      <div className="e2e-pair-card-people">
-                        <span>母：{cleanAccountName(pair.motherName)}</span>
-                        <span className="muted">·</span>
-                        <span>父：{cleanAccountName(pair.fatherName)}</span>
-                      </div>
+                        <div className="e2e-pair-card-people">
+                          母：{cleanAccountName(pair.motherName)} · 父：{cleanAccountName(pair.fatherName)}
+                        </div>
 
-                      <div className="e2e-pair-card-foot">
-                        {missing.length === 0 ? (
-                          <Tag color="success" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
-                            预填齐备 ({totalReq}/{totalReq})
-                          </Tag>
-                        ) : (
-                          <Tooltip title={`缺失：${missing.map(m => m.label).join('、')}`}>
-                            <Tag color="warning" icon={<ExclamationCircleOutlined />} style={{ marginInlineEnd: 0 }}>
-                              缺 {missing.length} 项预填
+                        <div className="e2e-pair-card-badges">
+                          {missing.length === 0 ? (
+                            <Tag color="success" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
+                              齐备 {totalReq}/{totalReq}
                             </Tag>
-                          </Tooltip>
-                        )}
-                        <span className="muted" style={{ fontSize: 11.5 }}>
-                          {pair.fillData?.settleType || '随父落户'}
-                        </span>
+                          ) : (
+                            <Tooltip title={`缺失：${missing.map(m => m.label).join('、')}`}>
+                              <Tag color="warning" icon={<ExclamationCircleOutlined />} style={{ marginInlineEnd: 0 }}>
+                                缺 {missing.length} 项
+                              </Tag>
+                            </Tooltip>
+                          )}
+                          <span className="muted" style={{ fontSize: 11.5 }}>
+                            {pair.fillData?.settleType || '随父落户'}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  disabled={isRunning}
-                  className="e2e-pair-add-card"
-                  onClick={() => {
-                    setEditingPair(null);
-                    setPairModalOpen(true);
-                  }}
-                >
-                  <PlusOutlined style={{ fontSize: 18 }} />
-                  <strong>新增验证账号</strong>
-                </button>
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            {/* 4. 办理事项（仅开启「02 母亲填报」时展示） */}
+            {/* 3. 办理事项（仅开启「02 母亲填报」时展示） */}
             {hasMotherModule && (
               <div className="e2e-setup-section">
                 <div className="e2e-setup-section-head">
-                  <span className="e2e-setup-step-badge">04</span>
+                  <span className="e2e-setup-step-badge">03</span>
                   <strong>办理事项</strong>
                   <Tag color={selectedPairHukou === 'shanghai' ? 'blue' : 'cyan'} style={{ marginInlineEnd: 0 }}>
                     {selectedPairHukou === 'shanghai' ? '母亲：上海户籍' : '母亲：非上海户籍'}
