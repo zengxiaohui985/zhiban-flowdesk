@@ -12,7 +12,8 @@ import type { Service } from './service.ts';
 import type { createStore } from './store.ts';
 import { sampleDefaults, sampleMetadata } from './samples.ts';
 import { root } from './config.ts';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { extname, resolve } from 'node:path';
 import { profileInputSchema, activeInputSchema, wandaGatewayInputSchema, gatewayFeatureInputSchema, gatewayFeatureEnvSwitchSchema } from './connections.ts';
 import type { ConnectionStore } from './connections.ts';
 type Store = ReturnType<typeof createStore>;
@@ -32,10 +33,11 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.use('/api/birth/compare-ai', bodyLimit({ maxSize: 512 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '比对字段数据过大' } }, 413) }));
   app.use('/api/wanda/*', bodyLimit({ maxSize: 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '请求参数过大' } }, 413) }));
   app.use('/api/birth-e2e/config', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '模板配置超过 2MB 上限' } }, 413) }));
+  app.use('/api/birth-e2e/material-image', bodyLimit({ maxSize: 12 * 1024 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '材料图片超过 8MB 上限' } }, 413) }));
   app.use('/api/skills', bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '规则内容过大' } }, 413) }));
   app.use('/api/skills/*', bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '规则内容过大' } }, 413) }));
   app.use('/api/*', async (c, next) => {
-    if (c.req.path.startsWith('/api/crypto/') || c.req.path.startsWith('/api/wanda/') || c.req.path === '/api/birth/compare-ai' || c.req.path === '/api/birth-e2e/config' || c.req.path === '/api/skills' || c.req.path.startsWith('/api/skills/')) return next();
+    if (c.req.path.startsWith('/api/crypto/') || c.req.path.startsWith('/api/wanda/') || c.req.path === '/api/birth/compare-ai' || c.req.path === '/api/birth-e2e/config' || c.req.path === '/api/birth-e2e/material-image' || c.req.path === '/api/skills' || c.req.path.startsWith('/api/skills/')) return next();
     return bodyLimit({ maxSize: 32 * 1024, onError: ctx => ctx.json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '提交内容过大' } }, 413) })(c, next);
   });
   app.onError((error, c) => {
@@ -240,6 +242,64 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.put('/api/birth-e2e/pairs/:id', async c => c.json(ok(store.saveBirthE2ePair(await input(c.req, birthE2ePairInput), c.req.param('id')))));
   app.delete('/api/birth-e2e/pairs/:id', c => { store.removeBirthE2ePair(c.req.param('id')); return c.json(ok(null)); });
   app.post('/api/birth-e2e/config', async c => c.json(ok(store.saveBirthE2eConfig(await input(c.req, birthE2eConfigInput)))));
+  const materialImageUploadSchema = z.object({
+    filename: z.string().trim().max(200).default('material.jpg'),
+    dataUrl: z.string().min(1, '请先选择图片'),
+  });
+  const MATERIAL_IMAGE_DIR = resolve(root, 'data');
+  const MATERIAL_EXT_BY_MIME: Record<string, string> = {
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/png': '.png',
+    'image/webp': '.webp',
+  };
+  const MATERIAL_MIME_BY_EXT: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+  };
+  app.post('/api/birth-e2e/material-image', async c => {
+    const body = await input(c.req, materialImageUploadSchema);
+    const m = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(body.dataUrl.trim());
+    if (!m) throw new AppError('INVALID_INPUT', '仅支持 JPG、PNG、WebP 格式图片', 400);
+    const mime = m[1].toLowerCase();
+    const ext = MATERIAL_EXT_BY_MIME[mime] || '.jpg';
+    const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+    if (buf.length === 0) throw new AppError('INVALID_INPUT', '图片内容为空', 400);
+    if (buf.length > 8 * 1024 * 1024) throw new AppError('BODY_TOO_LARGE', '图片不能超过 8MB', 413);
+    mkdirSync(MATERIAL_IMAGE_DIR, { recursive: true });
+    for (const oldExt of ['.jpg', '.jpeg', '.png', '.webp']) {
+      const oldPath = resolve(MATERIAL_IMAGE_DIR, `birth-e2e-material${oldExt}`);
+      if (oldExt !== ext && existsSync(oldPath)) {
+        try { unlinkSync(oldPath); } catch { /* ignore */ }
+      }
+    }
+    const targetPath = resolve(MATERIAL_IMAGE_DIR, `birth-e2e-material${ext}`);
+    writeFileSync(targetPath, buf);
+    const saved = store.saveBirthE2eConfig({ ...store.getBirthE2eConfig(), materialImagePath: targetPath });
+    return c.json(ok(saved));
+  });
+  app.get('/api/birth-e2e/material-image', c => {
+    const imgPath = store.getBirthE2eConfig().materialImagePath.trim();
+    if (!imgPath) return c.body(null, 404);
+    const abs = resolve(imgPath);
+    if (!existsSync(abs)) return c.body(null, 404);
+    const mime = MATERIAL_MIME_BY_EXT[extname(abs).toLowerCase()] || 'application/octet-stream';
+    const buf = readFileSync(abs);
+    return new Response(buf as Uint8Array<ArrayBuffer>, {
+      headers: { 'Content-Type': mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+    });
+  });
+  app.delete('/api/birth-e2e/material-image', c => {
+    const cur = store.getBirthE2eConfig();
+    const abs = cur.materialImagePath.trim() ? resolve(cur.materialImagePath.trim()) : '';
+    if (abs && abs.startsWith(MATERIAL_IMAGE_DIR) && existsSync(abs)) {
+      try { unlinkSync(abs); } catch { /* ignore */ }
+    }
+    const saved = store.saveBirthE2eConfig({ ...cur, materialImagePath: '' });
+    return c.json(ok(saved));
+  });
   app.get('/api/birth-e2e/runs', c => c.json(ok(store.listBirthE2eRuns())));
   app.get('/api/birth-e2e/runs/:id', c => {
     const run = birthE2e.getRun(c.req.param('id'));
@@ -319,9 +379,13 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.get('/api/birth-e2e/runs/:id/stream', c => {
     const runId = c.req.param('id');
     const encoder = new TextEncoder();
+    const boundaryHead = encoder.encode('--frame\r\n');
+    const boundaryTail = encoder.encode('\r\n--frame\r\n');
     let unsubscribe: (() => void) | null = null;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
+        // 先写入起始边界；每帧末尾自带下一个 --frame\r\n，避免 Chromium MJPEG 解码器滞后 1 帧缓冲
+        controller.enqueue(boundaryHead);
         const sendFrame = (jpeg: Buffer | null) => {
           if (!jpeg) {
             try { controller.close(); } catch { /* ignore */ }
@@ -330,11 +394,12 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
             return;
           }
           try {
-            const head = encoder.encode(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`);
-            const tail = encoder.encode('\r\n');
-            controller.enqueue(head);
-            controller.enqueue(new Uint8Array(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength));
-            controller.enqueue(tail);
+            const head = encoder.encode(`Content-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`);
+            const packet = new Uint8Array(head.length + jpeg.length + boundaryTail.length);
+            packet.set(head, 0);
+            packet.set(new Uint8Array(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength), head.length);
+            packet.set(boundaryTail, head.length + jpeg.length);
+            controller.enqueue(packet);
           } catch {
             unsubscribe?.();
             unsubscribe = null;
@@ -372,6 +437,12 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   app.get('/api/birth-e2e/runs/:id/dom-probe', async c => {
     const probe = await birthE2e.getDomProbe(c.req.param('id'));
     return c.json(ok(probe));
+  });
+  app.get('/api/birth-e2e/runs/:id/traces', c => {
+    const runId = c.req.param('id');
+    const run = birthE2e.getRun(runId);
+    if (!run) throw new AppError('NOT_FOUND', '未找到该测试记录', 404);
+    return c.json(ok(store.listBirthE2eTraces(runId)));
   });
   app.delete('/api/birth-e2e/runs/:id', c => { store.removeBirthE2eRun(c.req.param('id')); return c.json(ok(null)); });
   app.post('/api/birth-e2e/start', async c => c.json(ok(birthE2e.start(await input(c.req, birthE2eStartInput))), 201));

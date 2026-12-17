@@ -1,13 +1,15 @@
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { Request, Response } from 'playwright-core';
-import type { BirthE2eOverrides, BirthE2ePair, LoginEnv } from '@zhiban/contracts';
+import { DEFAULT_BIRTH_E2E_SELECTED_MATTERS, type BirthE2eMatterKey, type BirthE2ePair, type LoginEnv } from '@zhiban/contracts';
 import { sleepWithAbort, type BrowserRunSession } from '../browser-pool.ts';
 import { detectPageState, emitProgress, type ProgressCb } from '../dom-helper.ts';
 import {
+  BIRTH_GUIDE_RULES,
   IGNORED_AUX_API_RE,
   PRINT_API_PATH,
   STATIC_ASSET_RE,
-  buildTabDefaults,
+  buildFillPlan,
   cleanPersonName,
   formatDialogText,
   isErrorDialogText,
@@ -22,6 +24,9 @@ import {
 } from '../widgets/form-common.ts';
 import { clickSignPadSubmit, drawSignatureOnCanvas } from '../widgets/sign-pad.ts';
 import { fillEmptyPickersAndInputs } from '../widgets/vant-picker.ts';
+
+// 页面切换前的默认温和停顿，方便右侧手机预览屏看清已填/已勾选结果
+const PAGE_STEP_PAUSE_MS = 900;
 
 function toShortPathTail(rawUrl: string): string {
   try {
@@ -251,17 +256,19 @@ export async function runMotherFormStateMachine(options: {
   env: LoginEnv;
   explainUrl: string;
   pair: BirthE2ePair;
-  overrides: BirthE2eOverrides;
+  selectedMatters?: readonly BirthE2eMatterKey[];
+  materialImagePath?: string;
   signal: AbortSignal;
   isSaveHit: () => boolean;
   onProgress: ProgressCb;
   onLog: (level: 'info' | 'warn', msg: string) => void;
 }): Promise<void> {
-  const { session, env, explainUrl, pair, overrides, signal, isSaveHit, onProgress, onLog } = options;
+  const { session, env, explainUrl, pair, signal, isSaveHit, onProgress, onLog } = options;
+  const selectedMatterSet = new Set<BirthE2eMatterKey>(options.selectedMatters ?? DEFAULT_BIRTH_E2E_SELECTED_MATTERS);
   const { page } = session;
   const motherClean = cleanPersonName(pair.motherName);
   const fatherClean = cleanPersonName(pair.fatherName);
-  const sampleUploadPath = join(import.meta.dirname, '..', '..', 'birth-e2e-assets', 'sample-upload.jpg');
+  const configuredMaterialPath = options.materialImagePath?.trim() ? resolve(options.materialImagePath.trim()) : '';
   const runBabyGivenName = pickRandomBabyGivenName();
 
   await session.navigateAndWait(explainUrl, signal, 1400);
@@ -327,6 +334,7 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId === 'explain') {
+      await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['立即办理']),
@@ -344,7 +352,7 @@ export async function runMotherFormStateMachine(options: {
       await fillInputByLabel(page, ['父亲姓名', '配偶姓名'], fatherClean);
       await fillInputByLabel(page, ['身份证', '证件号码'], pair.fatherIdCard);
       await fillInputByLabel(page, ['联系电话', '手机号'], pair.fatherPhone);
-      await sleepWithAbort(350, signal);
+      await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['下一步']),
@@ -358,6 +366,7 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId === 'precheck') {
+      await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['下一步']),
@@ -371,8 +380,31 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId === 'material') {
-      const uploaded = await uploadMaterialFile(page, sampleUploadPath);
-      await sleepWithAbort(800, signal);
+      const hasFileInput = (await page.locator('input[type="file"]').count()) > 0;
+      const hasExistingPreview = hasFileInput
+        ? await page.evaluate(() => Boolean(document.querySelector('.van-uploader__preview, .van-uploader__preview-image')))
+        : false;
+      let uploaded = false;
+      if (hasFileInput) {
+        if (configuredMaterialPath && existsSync(configuredMaterialPath)) {
+          const uploadRun = await session.runActionAndWaitForApis({
+            signal,
+            trigger: () => uploadMaterialFile(page, configuredMaterialPath),
+            maxWaitMs: 15_000,
+            settleMs: 500,
+            noApiGraceMs: 900,
+          });
+          uploaded = uploadRun.result;
+        } else if (!hasExistingPreview) {
+          const reason = configuredMaterialPath
+            ? `配置的材料上传图片不存在：${configuredMaterialPath}，请在「系统配置」中重新上传或修改路径`
+            : '当前页面需要上传材料图片，请先在「系统配置」中上传材料图片或填写本地图片路径';
+          onLog('warn', `[母亲上传材料] ${reason}`);
+          await emitProgress(session, 'material', '母亲上传材料', reason, onProgress);
+          throw new Error(reason);
+        }
+      }
+      await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['下一步']),
@@ -380,24 +412,83 @@ export async function runMotherFormStateMachine(options: {
         settleMs: 350,
         noApiGraceMs: 1_000,
       });
-      onLog('info', `[母亲上传材料] ${uploaded ? '已上传样例图' : '沿用已有材料'}并点击下一步`);
-      await emitProgress(session, 'material', '母亲上传材料', uploaded ? '上传样例图并点击下一步' : '点击下一步', onProgress);
+      onLog('info', `[母亲上传材料] ${uploaded ? '已上传配置的材料图片' : '沿用已有材料'}并点击下一步`);
+      await emitProgress(session, 'material', '母亲上传材料', uploaded ? '上传材料图片并点击下一步' : '点击下一步', onProgress);
       continue;
     }
 
     if (state.pageId === 'guide') {
-      await page.evaluate(() => {
-        const isVis = (el: Element | null): el is HTMLElement => Boolean(el && el.getBoundingClientRect().height > 4);
-        const radios = Array.from(document.querySelectorAll<HTMLElement>('.van-radio, [role="radio"], label')).filter(isVis);
-        for (const r of radios) {
-          const t = (r.innerText || '').trim();
-          if (t === '需要' || t === '是') r.click();
+      const serializedRules = BIRTH_GUIDE_RULES.map(rule => ({
+        id: rule.id,
+        pattern: rule.questionPattern.source,
+        answer: selectedMatterSet.has(rule.matterKey) ? rule.whenSelected : rule.whenUnselected,
+      }));
+      const appliedSummary: string[] = [];
+      for (let round = 0; round < 3; round++) {
+        const roundResult = await page.evaluate(rules => {
+          const isVis = (el: Element | null): el is HTMLElement => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            const s = getComputedStyle(el);
+            return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+          };
+          const isRadioDisabled = (el: HTMLElement): boolean => {
+            if (el.classList.contains('van-radio--disabled') || el.getAttribute('aria-disabled') === 'true') return true;
+            const inp = el.querySelector<HTMLInputElement>('input[type="radio"]');
+            return Boolean(inp?.disabled);
+          };
+          const isRadioChecked = (el: HTMLElement): boolean => {
+            if (el.getAttribute('aria-checked') === 'true') return true;
+            if (el.querySelector('.van-radio__icon--checked')) return true;
+            const inp = el.querySelector<HTMLInputElement>('input[type="radio"]');
+            return Boolean(inp?.checked);
+          };
+          const groups = Array.from(document.querySelectorAll<HTMLElement>('.van-radio-group, [role="radiogroup"]')).filter(isVis);
+          const clicked: string[] = [];
+          const skippedLocked: string[] = [];
+          for (const group of groups) {
+            const radios = Array.from(group.querySelectorAll<HTMLElement>('.van-radio, [role="radio"]')).filter(isVis);
+            if (radios.length === 0) continue;
+            let card: HTMLElement | null = group.parentElement;
+            let stem = '';
+            for (let depth = 0; depth < 4 && card; depth++) {
+              const subGroups = card.querySelectorAll('.van-radio-group, [role="radiogroup"]');
+              if (subGroups.length > 1) break;
+              const txt = (card.innerText || '').replace(/\s+/g, ' ').trim();
+              if (/[？?]|（单选）|\(单选\)/.test(txt)) {
+                stem = txt;
+                break;
+              }
+              card = card.parentElement;
+            }
+            if (!stem) continue;
+            const matched = rules.find(r => new RegExp(r.pattern).test(stem));
+            if (!matched) continue;
+            if (radios.every(isRadioDisabled)) {
+              skippedLocked.push(matched.id);
+              continue;
+            }
+            const target = radios.find(r => (r.innerText || '').replace(/\s+/g, '').trim() === matched.answer);
+            if (!target || isRadioDisabled(target)) continue;
+            if (!isRadioChecked(target)) {
+              target.scrollIntoView({ block: 'center', behavior: 'instant' });
+              target.click();
+              clicked.push(`${matched.id}=${matched.answer}`);
+            }
+          }
+          return { clicked, skippedLocked };
+        }, serializedRules);
+        if (roundResult.clicked.length > 0) {
+          appliedSummary.push(...roundResult.clicked);
+          await sleepWithAbort(450, signal);
+        } else {
+          break;
         }
-      });
+      }
       await checkVisibleAgreements(page);
-      await sleepWithAbort(300, signal);
-      await clickButtonByText(page, ['同意', '下一步']);
-      await sleepWithAbort(300, signal);
+      await sleepWithAbort(350, signal);
+      await clickButtonByText(page, ['同意']);
+      await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['下一步']),
@@ -405,14 +496,15 @@ export async function runMotherFormStateMachine(options: {
         settleMs: 350,
         noApiGraceMs: 1_000,
       });
-      onLog('info', '[智能引导与填报须知] 已勾选办理选项与须知并推进');
-      await emitProgress(session, 'guide', '智能引导与填报须知', '已勾选办理选项并推进', onProgress);
+      const summaryText = appliedSummary.length > 0 ? `已按配置作答（${appliedSummary.join('，')}）并推进` : '已确认引导选项与须知并推进';
+      onLog('info', `[智能引导与填报须知] ${summaryText}`);
+      await emitProgress(session, 'guide', '智能引导与填报须知', summaryText, onProgress);
       continue;
     }
 
     if (state.pageId === 'continue-overlay') {
       await checkVisibleAgreements(page);
-      await sleepWithAbort(250, signal);
+      await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['继续办理', '下一步']),
@@ -428,20 +520,18 @@ export async function runMotherFormStateMachine(options: {
     if (state.pageId.startsWith('form-tab')) {
       const fatherSurname = fatherClean ? fatherClean.slice(0, 1) : '';
       const motherSurname = motherClean ? motherClean.slice(0, 1) : '';
-      let babyNameValue = overrides.babyName?.trim() || '';
-      if (!babyNameValue) {
-        const settleType = await page.evaluate(() => {
-          const cells = Array.from(document.querySelectorAll<HTMLElement>('.van-cell, .van-field'));
-          const target = cells.find(c => (c.innerText || '').includes('婴儿落户类型'));
-          if (!target) return '';
-          const inp = target.querySelector<HTMLInputElement>('input');
-          return String(inp?.value || target.innerText || '').trim();
-        });
-        const surname = /随母/.test(settleType) ? motherSurname || fatherSurname : fatherSurname || motherSurname;
-        babyNameValue = `${surname || '张'}${runBabyGivenName}`;
-      }
+      const pageSettleType = await page.evaluate(() => {
+        const cells = Array.from(document.querySelectorAll<HTMLElement>('.van-cell, .van-field'));
+        const target = cells.find(c => (c.innerText || '').includes('婴儿落户类型'));
+        if (!target) return '';
+        const inp = target.querySelector<HTMLInputElement>('input');
+        return String(inp?.value || target.innerText || '').trim();
+      });
+      const effectiveSettle = pair.fillData?.settleType || pageSettleType;
+      const surname = /随母/.test(effectiveSettle) ? motherSurname || fatherSurname : fatherSurname || motherSurname;
+      const babyNameValue = `${surname || '张'}${runBabyGivenName}`;
 
-      if (state.pageId === 'form-tab2' && !overrides.babyName?.trim()) {
+      if (state.pageId === 'form-tab2') {
         const expectedSurname = babyNameValue.slice(0, 1);
         const currentBabyName = await page.evaluate(() => {
           const cells = Array.from(document.querySelectorAll<HTMLElement>('.van-cell, .van-field'));
@@ -460,7 +550,7 @@ export async function runMotherFormStateMachine(options: {
         }
       }
 
-      const defaults = buildTabDefaults(pair, overrides, babyNameValue);
+      const fillPlan = buildFillPlan(pair, babyNameValue);
 
       if (state.pageId === 'form-tab8') {
         // 0) Loading Toast 展示期间先等待（除非 PDF 预览弹窗已出现）
@@ -733,10 +823,12 @@ export async function runMotherFormStateMachine(options: {
         continue;
       }
 
+      // 进入新 Tab 后先等待页面挂载触发的级联/字典接口全部返回再开始填报
+      await session.waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 10_000 });
       const filledCount = await fillEmptyPickersAndInputs(
         session,
         signal,
-        defaults,
+        fillPlan,
         async actionText => {
           await emitProgress(session, state.pageId, state.pageTitle, actionText, onProgress);
         },
@@ -774,6 +866,7 @@ export async function runMotherFormStateMachine(options: {
         await checkVisibleAgreements(page);
       }
 
+      await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       const nextRun = await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['下一步']),

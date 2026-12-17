@@ -410,21 +410,205 @@ export type ConnectionInput = {
   allCategories?: 'omit' | 'empty' | null;
 };
 export const birthE2eMode = z.enum(['fast', 'ui', 'sign']);
+export const birthE2eModuleKey = z.enum(['father_auth', 'mother_submit', 'father_sign']);
+export type BirthE2eModuleKey = z.infer<typeof birthE2eModuleKey>;
+export const ALL_BIRTH_E2E_MODULES: readonly BirthE2eModuleKey[] = [
+  'father_auth',
+  'mother_submit',
+  'father_sign',
+] as const;
+export function normalizeBirthE2eEnabledStages(
+  stages?: ReadonlyArray<BirthE2eModuleKey>,
+): BirthE2eModuleKey[] {
+  if (!stages || stages.length === 0) return [...ALL_BIRTH_E2E_MODULES];
+  const set = new Set<BirthE2eModuleKey>(stages);
+  const ordered = ALL_BIRTH_E2E_MODULES.filter(k => set.has(k));
+  return ordered.length > 0 ? ordered : [...ALL_BIRTH_E2E_MODULES];
+}
 export const birthE2eStatus = z.enum(['running', 'pass', 'fail', 'aborted']);
 export const birthE2eStepStatus = z.enum(['pending', 'running', 'pass', 'fail', 'skip']);
-export const birthE2eOverridesInput = z.object({
-  babyName: z.string().trim().max(60).default(''),
+export const birthE2eMotherHukou = z.enum(['shanghai', 'non_shanghai']);
+export type BirthE2eMotherHukou = z.infer<typeof birthE2eMotherHukou>;
+export const birthE2eMatterKey = z.enum([
+  'social_card',
+  'medical_insurance',
+  'medical_booklet',
+  'maternity_insurance',
+  'childcare_subsidy',
+  'children_fund',
+]);
+export type BirthE2eMatterKey = z.infer<typeof birthE2eMatterKey>;
+export type BirthE2eDisplayMatterKey =
+  | 'birth_cert'
+  | 'maternity_cert'
+  | 'vaccine_query'
+  | 'parenting_guide'
+  | 'birth_register'
+  | BirthE2eMatterKey;
+export type BirthE2eMatterDefinition = {
+  key: BirthE2eDisplayMatterKey;
+  label: string;
+  alwaysLocked: boolean;
+  lockedWhen: readonly BirthE2eMotherHukou[];
+  requires: readonly BirthE2eMatterKey[];
+};
+export const BIRTH_E2E_ALL_MATTERS: readonly BirthE2eMatterDefinition[] = [
+  { key: 'birth_cert', label: '出生医学证明申领', alwaysLocked: true, lockedWhen: ['shanghai', 'non_shanghai'], requires: [] },
+  { key: 'maternity_cert', label: '生育医学证明申领', alwaysLocked: true, lockedWhen: ['shanghai', 'non_shanghai'], requires: [] },
+  { key: 'vaccine_query', label: '预防接种记录查询', alwaysLocked: true, lockedWhen: ['shanghai', 'non_shanghai'], requires: [] },
+  { key: 'parenting_guide', label: '科学育儿指导服务登记', alwaysLocked: true, lockedWhen: ['shanghai', 'non_shanghai'], requires: [] },
+  { key: 'birth_register', label: '申报出生登记', alwaysLocked: true, lockedWhen: ['shanghai', 'non_shanghai'], requires: [] },
+  { key: 'social_card', label: '新版社保卡', alwaysLocked: false, lockedWhen: ['shanghai'], requires: [] },
+  { key: 'medical_insurance', label: '城乡居保参保', alwaysLocked: false, lockedWhen: ['shanghai'], requires: ['social_card'] },
+  { key: 'medical_booklet', label: '就医记录册', alwaysLocked: false, lockedWhen: ['shanghai'], requires: ['medical_insurance'] },
+  { key: 'maternity_insurance', label: '生育保险待遇申领', alwaysLocked: false, lockedWhen: [], requires: [] },
+  { key: 'childcare_subsidy', label: '育儿补贴申领', alwaysLocked: false, lockedWhen: [], requires: ['social_card'] },
+  { key: 'children_fund', label: '少儿住院互助基金', alwaysLocked: false, lockedWhen: [], requires: [] },
+] as const;
+export const DEFAULT_BIRTH_E2E_SELECTED_MATTERS: readonly BirthE2eMatterKey[] = [
+  'social_card',
+  'medical_insurance',
+  'medical_booklet',
+  'maternity_insurance',
+  'childcare_subsidy',
+  'children_fund',
+];
+export function inferMotherHukou(regionTag?: string, explicit?: string): BirthE2eMotherHukou {
+  if (explicit === 'shanghai' || explicit === 'non_shanghai') return explicit;
+  return /外省|非上海|外地/.test(String(regionTag || '')) ? 'non_shanghai' : 'shanghai';
+}
+export function isBirthE2eMatterLocked(key: BirthE2eDisplayMatterKey, hukou: BirthE2eMotherHukou): boolean {
+  const def = BIRTH_E2E_ALL_MATTERS.find(m => m.key === key);
+  if (!def) return false;
+  return def.alwaysLocked || def.lockedWhen.includes(hukou);
+}
+export function normalizeBirthE2eSelectedMatters(
+  hukou: BirthE2eMotherHukou,
+  selected?: ReadonlyArray<BirthE2eMatterKey>,
+): BirthE2eMatterKey[] {
+  const set = new Set<BirthE2eMatterKey>(
+    selected === undefined
+      ? DEFAULT_BIRTH_E2E_SELECTED_MATTERS
+      : selected.filter((k): k is BirthE2eMatterKey => (DEFAULT_BIRTH_E2E_SELECTED_MATTERS as readonly string[]).includes(k)),
+  );
+  if (hukou === 'shanghai') {
+    set.add('social_card');
+    set.add('medical_insurance');
+    set.add('medical_booklet');
+  } else {
+    if (!set.has('social_card')) {
+      set.delete('medical_insurance');
+      set.delete('medical_booklet');
+      set.delete('childcare_subsidy');
+    }
+    if (!set.has('medical_insurance')) {
+      set.delete('medical_booklet');
+    }
+  }
+  return DEFAULT_BIRTH_E2E_SELECTED_MATTERS.filter(k => set.has(k));
+}
+export function toggleBirthE2eMatter(
+  hukou: BirthE2eMotherHukou,
+  current: ReadonlyArray<BirthE2eMatterKey>,
+  key: BirthE2eMatterKey,
+): { next: BirthE2eMatterKey[]; cascaded: BirthE2eMatterKey[]; action: 'checked' | 'unchecked' | 'locked' } {
+  const normalized = normalizeBirthE2eSelectedMatters(hukou, current);
+  if (isBirthE2eMatterLocked(key, hukou)) {
+    return { next: normalized, cascaded: [], action: 'locked' };
+  }
+  const set = new Set<BirthE2eMatterKey>(normalized);
+  const cascaded: BirthE2eMatterKey[] = [];
+  if (set.has(key)) {
+    set.delete(key);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const m of BIRTH_E2E_ALL_MATTERS) {
+        if (m.alwaysLocked) continue;
+        const mKey = m.key as BirthE2eMatterKey;
+        if (set.has(mKey) && m.requires.some(req => !set.has(req))) {
+          set.delete(mKey);
+          cascaded.push(mKey);
+          changed = true;
+        }
+      }
+    }
+    return { next: normalizeBirthE2eSelectedMatters(hukou, [...set]), cascaded, action: 'unchecked' };
+  }
+  set.add(key);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const m of BIRTH_E2E_ALL_MATTERS) {
+      if (m.alwaysLocked) continue;
+      const mKey = m.key as BirthE2eMatterKey;
+      if (set.has(mKey)) {
+        for (const req of m.requires) {
+          if (!set.has(req)) {
+            set.add(req);
+            cascaded.push(req);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  return { next: normalizeBirthE2eSelectedMatters(hukou, [...set]), cascaded, action: 'checked' };
+}
+export const birthE2eCustomFieldInput = z.object({
+  label: z.string().trim().max(80).default(''),
+  value: z.string().trim().max(300).default(''),
+});
+export const birthE2eFillDataInput = z.object({
+  motherOccupation: z.string().trim().max(80).default(''),
+  motherCompany: z.string().trim().max(160).default(''),
+  motherEducation: z.string().trim().max(120).default(''),
+  fatherOccupation: z.string().trim().max(80).default(''),
+  fatherCompany: z.string().trim().max(160).default(''),
+  fatherEducation: z.string().trim().max(120).default(''),
+  addressRegionPath: z.string().trim().max(160).default(''),
+  addressDoorNo: z.string().trim().max(120).default(''),
+  addressPostcode: z.string().trim().max(20).default(''),
+  settleType: z.string().trim().max(40).default(''),
+  socialSecurityBank: z.string().trim().max(120).default(''),
+  acceptDistrict: z.string().trim().max(120).default(''),
   syfs: z.string().trim().max(40).default(''),
   bankName: z.string().trim().max(120).default(''),
   bankCardNo: z.string().trim().max(64).default(''),
+  receiveMethod: z.string().trim().max(40).default(''),
   receiverName: z.string().trim().max(60).default(''),
   receiverPhone: z.string().trim().max(32).default(''),
   receiverAddress: z.string().trim().max(240).default(''),
   gjbmPrefix: z.string().trim().max(40).default(''),
+  customFields: z.array(birthE2eCustomFieldInput).max(50).default([]),
 });
+export const DEFAULT_BIRTH_E2E_FILL_DATA = {
+  motherOccupation: '',
+  motherCompany: '',
+  motherEducation: '',
+  fatherOccupation: '',
+  fatherCompany: '',
+  fatherEducation: '',
+  addressRegionPath: '',
+  addressDoorNo: '',
+  addressPostcode: '',
+  settleType: '',
+  socialSecurityBank: '',
+  acceptDistrict: '',
+  syfs: '',
+  bankName: '',
+  bankCardNo: '',
+  receiveMethod: '',
+  receiverName: '',
+  receiverPhone: '',
+  receiverAddress: '',
+  gjbmPrefix: '',
+  customFields: [] as Array<{ label: string; value: string }>,
+};
 export const birthE2ePairInput = z.object({
-  name: z.string().trim().min(1, '请填写账号对名称').max(80),
+  name: z.string().trim().min(1, '请填写验证账号名称').max(80),
   regionTag: z.string().trim().max(60).default(''),
+  motherHukou: birthE2eMotherHukou.optional(),
   motherName: z.string().trim().min(1, '请填写母亲姓名').max(60),
   motherUserId: z.string().trim().min(1, '请填写母亲 userId').max(120),
   motherIdCard: z.string().trim().max(40).default(''),
@@ -433,37 +617,31 @@ export const birthE2ePairInput = z.object({
   fatherUserId: z.string().trim().max(120).default(''),
   fatherIdCard: z.string().trim().max(40).default(''),
   fatherPhone: z.string().trim().max(32).default(''),
+  fillData: birthE2eFillDataInput.default(DEFAULT_BIRTH_E2E_FILL_DATA),
 });
 export const birthE2eConfigInput = z.object({
   engineDir: z.string().trim().max(500).default(''),
-  recordingName: z.string().trim().max(120).default('mother_apply_v1'),
   headed: z.boolean().default(false),
   pauseOnFail: z.boolean().default(false),
   sendMail: z.boolean().default(false),
-  autoResetInTest: z.boolean().default(true),
+  autoResetInTest: z.boolean().default(false),
   allowProdSubmit: z.boolean().default(false),
+  materialImagePath: z.string().trim().max(500).default(''),
   templatePath: z.string().trim().max(500).default(''),
-  templateJson: z.string().max(1_500_000).default(''),
-  overrides: birthE2eOverridesInput.default({
-    babyName: '',
-    syfs: '',
-    bankName: '',
-    bankCardNo: '',
-    receiverName: '',
-    receiverPhone: '',
-    receiverAddress: '',
-    gjbmPrefix: '',
-  }),
+  templateJson: z.string().max(2_000_000).default(''),
+  templateUpdatedAt: z.number().optional(),
+  templateSourceApplyNo: z.string().trim().max(80).optional(),
 });
 export const birthE2eStartInput = z.object({
   env: loginEnv,
-  mode: birthE2eMode,
-  pairId: z.string().trim().min(1, '请选择测试账号对').max(120),
+  mode: birthE2eMode.default('ui'),
+  pairId: z.string().trim().min(1, '请选择验证账号').max(120),
+  enabledStages: z.array(birthE2eModuleKey).min(1, '请至少选择一个验证模块').max(3).optional(),
+  selectedMatters: z.array(birthE2eMatterKey).max(12).optional(),
   headed: z.boolean().optional(),
   pauseOnFail: z.boolean().optional(),
   sendMail: z.boolean().optional(),
   allowProdSubmit: z.boolean().optional(),
-  overrides: birthE2eOverridesInput.partial().optional(),
 });
 export const birthE2eResetInput = z.object({
   env: loginEnv,
@@ -473,13 +651,19 @@ export const birthE2eResetInput = z.object({
 export type BirthE2eMode = z.infer<typeof birthE2eMode>;
 export type BirthE2eStatus = z.infer<typeof birthE2eStatus>;
 export type BirthE2eStepStatus = z.infer<typeof birthE2eStepStatus>;
-export type BirthE2eOverrides = z.infer<typeof birthE2eOverridesInput>;
+export type BirthE2eCustomField = z.infer<typeof birthE2eCustomFieldInput>;
+export type BirthE2eFillData = z.infer<typeof birthE2eFillDataInput>;
 export type BirthE2ePairInput = z.infer<typeof birthE2ePairInput>;
-export type BirthE2ePair = BirthE2ePairInput & { id: string; updatedAt: number };
+export type BirthE2ePair = Omit<BirthE2ePairInput, 'motherHukou'> & {
+  id: string;
+  motherHukou: BirthE2eMotherHukou;
+  updatedAt: number;
+};
 export type BirthE2eConfigInput = z.infer<typeof birthE2eConfigInput>;
 export type BirthE2eConfig = BirthE2eConfigInput;
 export type BirthE2eStartInput = z.infer<typeof birthE2eStartInput>;
 export type BirthE2eResetInput = z.infer<typeof birthE2eResetInput>;
+export type BirthE2eStageKey = 'precheck' | 'father_auth' | 'mother_submit' | 'father_sign';
 export type BirthE2eSubStep = {
   id: string;
   title: string;
@@ -489,7 +673,7 @@ export type BirthE2eSubStep = {
   endpoint?: string;
 };
 export type BirthE2eStage = {
-  key: 'precheck' | 'father_auth' | 'mother_submit' | 'father_sign';
+  key: BirthE2eStageKey;
   title: string;
   status: BirthE2eStepStatus;
   summary?: string;
@@ -508,6 +692,25 @@ export type BirthE2eDiagnosis = {
   suggestion: string;
   level: 'info' | 'success' | 'warning' | 'error';
 };
+export type BirthE2eApiTrace = {
+  id: string;
+  runId: string;
+  seq: number;
+  ts: number;
+  stage: BirthE2eStageKey | 'other';
+  method: string;
+  url: string;
+  path: string;
+  status: number;
+  ok: boolean;
+  durationMs: number;
+  reqHeaders: Record<string, string>;
+  reqBody: string;
+  resHeaders: Record<string, string>;
+  resBody: string;
+  errorText?: string;
+  isSaveBornData?: boolean;
+};
 export type BirthE2eRun = {
   id: string;
   env: LoginEnv;
@@ -517,6 +720,9 @@ export type BirthE2eRun = {
   motherName: string;
   motherUserId: string;
   fatherName: string;
+  motherHukou?: BirthE2eMotherHukou;
+  enabledStages?: BirthE2eModuleKey[];
+  selectedMatters?: BirthE2eMatterKey[];
   status: BirthE2eStatus;
   applyNo: string;
   gjbm: string;
@@ -528,6 +734,7 @@ export type BirthE2eRun = {
   currentPageTitle?: string;
   currentAction?: string;
   frameSeq?: number;
+  traceCount?: number;
   diagnosis?: BirthE2eDiagnosis;
   stages: BirthE2eStage[];
   logs: BirthE2eLogEntry[];
@@ -545,4 +752,105 @@ export type BirthE2eResetResult = {
   ok: boolean;
   message: string;
 };
+export type BirthE2eRequiredFillField = {
+  key: keyof Omit<BirthE2eFillData, 'customFields'>;
+  label: string;
+  requiredForMatters?: readonly BirthE2eMatterKey[];
+};
+export const BIRTH_E2E_REQUIRED_FILL_FIELDS: ReadonlyArray<BirthE2eRequiredFillField> = [
+  { key: 'motherOccupation', label: '产妇职业' },
+  { key: 'motherCompany', label: '产妇工作单位' },
+  { key: 'fatherOccupation', label: '配偶职业' },
+  { key: 'fatherCompany', label: '配偶工作单位' },
+  { key: 'addressRegionPath', label: '现居地址级联路径' },
+  { key: 'addressDoorNo', label: '现居地址门牌号' },
+  { key: 'addressPostcode', label: '现居地邮编' },
+  { key: 'socialSecurityBank', label: '社保卡服务银行', requiredForMatters: ['social_card', 'medical_insurance', 'medical_booklet'] },
+  { key: 'bankName', label: '收款开户行', requiredForMatters: ['maternity_insurance', 'childcare_subsidy'] },
+  { key: 'bankCardNo', label: '收款银行卡号', requiredForMatters: ['maternity_insurance', 'childcare_subsidy'] },
+  { key: 'receiverAddress', label: '物流收件详细地址' },
+];
+export const BIRTH_E2E_EDUCATION_OPTIONS = [
+  { label: '研究生', code: '1', payloadValue: '{"name":"研究生","value":"1"}' },
+  { label: '大学本科', code: '2', payloadValue: '{"name":"大学本科","value":"2"}' },
+  { label: '大学专科及专科学校', code: '3', payloadValue: '{"name":"大学专科及专科学校","value":"3"}' },
+  { label: '中专及中技', code: '4', payloadValue: '{"name":"中专及中技","value":"4"}' },
+  { label: '技工学校', code: '5', payloadValue: '{"name":"技工学校","value":"5"}' },
+  { label: '高中', code: '6', payloadValue: '{"name":"高中","value":"6"}' },
+  { label: '初中及以下', code: '7', payloadValue: '{"name":"初中及以下","value":"7"}' },
+] as const;
+export type BirthE2eEducationOption = (typeof BIRTH_E2E_EDUCATION_OPTIONS)[number];
+export function resolveBirthE2eEducation(raw?: string): BirthE2eEducationOption | null {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  let candidateName = text;
+  let candidateCode = text;
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as { name?: unknown; value?: unknown };
+      if (typeof parsed.name === 'string') candidateName = parsed.name.trim();
+      if (typeof parsed.value === 'string' || typeof parsed.value === 'number') candidateCode = String(parsed.value).trim();
+    } catch {
+      // fallback to raw text matching
+    }
+  }
+  const exact = BIRTH_E2E_EDUCATION_OPTIONS.find(
+    o => o.label === candidateName || o.code === candidateCode || o.payloadValue === text,
+  );
+  if (exact) return exact;
+  if (/硕士|博士|研究/.test(candidateName)) return BIRTH_E2E_EDUCATION_OPTIONS[0];
+  if (/本科/.test(candidateName)) return BIRTH_E2E_EDUCATION_OPTIONS[1];
+  if (/大专|专科/.test(candidateName)) return BIRTH_E2E_EDUCATION_OPTIONS[2];
+  if (/中专|中技/.test(candidateName)) return BIRTH_E2E_EDUCATION_OPTIONS[3];
+  if (/技工|技校/.test(candidateName)) return BIRTH_E2E_EDUCATION_OPTIONS[4];
+  if (/高中/.test(candidateName)) return BIRTH_E2E_EDUCATION_OPTIONS[5];
+  if (/初中|小学|以下/.test(candidateName)) return BIRTH_E2E_EDUCATION_OPTIONS[6];
+  return null;
+}
+export function getRequiredBirthE2eFillFields(
+  selectedMatters?: ReadonlyArray<BirthE2eMatterKey>,
+): Array<BirthE2eRequiredFillField> {
+  if (!selectedMatters) return [...BIRTH_E2E_REQUIRED_FILL_FIELDS];
+  const selectedSet = new Set<BirthE2eMatterKey>(selectedMatters);
+  return BIRTH_E2E_REQUIRED_FILL_FIELDS.filter(
+    item => !item.requiredForMatters || item.requiredForMatters.some(k => selectedSet.has(k)),
+  );
+}
+export function getMissingBirthE2eFillFields(
+  fillData?: Partial<BirthE2eFillData>,
+  selectedMatters?: ReadonlyArray<BirthE2eMatterKey>,
+): Array<BirthE2eRequiredFillField> {
+  const fd = fillData || {};
+  return getRequiredBirthE2eFillFields(selectedMatters).filter(item => !String(fd[item.key] || '').trim());
+}
+export function getMissingBirthE2eRequirements(
+  pair: Pick<BirthE2ePair, 'fatherUserId' | 'motherIdCard' | 'fillData'>,
+  enabledStages: ReadonlyArray<BirthE2eModuleKey>,
+  selectedMatters?: ReadonlyArray<BirthE2eMatterKey>,
+): string[] {
+  const enabled = new Set<BirthE2eModuleKey>(normalizeBirthE2eEnabledStages(enabledStages));
+  const missing: string[] = [];
+  const add = (label: string) => {
+    if (!missing.includes(label)) missing.push(label);
+  };
+  if (enabled.has('father_auth')) {
+    if (!String(pair.fatherUserId || '').trim()) add('父亲 userId');
+    if (!String(pair.motherIdCard || '').trim()) add('母亲身份证号');
+    const fd = pair.fillData || {};
+    const hasAddress = Boolean(
+      (String(fd.addressRegionPath || '').trim() && String(fd.addressDoorNo || '').trim()) ||
+        String(fd.receiverAddress || '').trim(),
+    );
+    if (!hasAddress) add('父亲可用地址（现居地址或收件地址）');
+  }
+  if (enabled.has('mother_submit')) {
+    for (const item of getMissingBirthE2eFillFields(pair.fillData, selectedMatters)) {
+      add(item.label);
+    }
+  }
+  if (enabled.has('father_sign')) {
+    if (!String(pair.fatherUserId || '').trim()) add('父亲 userId');
+  }
+  return missing;
+}
 export { buildShapePair, extractValueShape, prefilterDiffField, type ValueShape } from './diff-rules.ts';

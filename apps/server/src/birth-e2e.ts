@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Request, Response as PwResponse } from 'playwright-core';
 import {
@@ -7,6 +7,7 @@ import {
   cleanPersonName,
   inspectFormDom,
   isApiTrafficUrl,
+  isTraceableBusinessApiUrl,
   resolveLocalChromePath,
   runFatherAuthStateMachine,
   runFatherSignStateMachine,
@@ -17,20 +18,27 @@ import {
   type FormDomProbe,
   type StateMachineProgress,
 } from './birth-e2e/index.ts';
-import type {
-  BirthE2eConfig,
-  BirthE2eDiagnosis,
-  BirthE2eLogEntry,
-  BirthE2eMode,
-  BirthE2eOverrides,
-  BirthE2ePair,
-  BirthE2eResetInput,
-  BirthE2eResetResult,
-  BirthE2eRun,
-  BirthE2eStage,
-  BirthE2eStartInput,
-  BirthE2eSubStep,
-  LoginEnv,
+import {
+  ALL_BIRTH_E2E_MODULES,
+  DEFAULT_BIRTH_E2E_SELECTED_MATTERS,
+  getMissingBirthE2eRequirements,
+  normalizeBirthE2eEnabledStages,
+  normalizeBirthE2eSelectedMatters,
+  type BirthE2eApiTrace,
+  type BirthE2eConfig,
+  type BirthE2eDiagnosis,
+  type BirthE2eLogEntry,
+  type BirthE2eMatterKey,
+  type BirthE2eModuleKey,
+  type BirthE2ePair,
+  type BirthE2eResetInput,
+  type BirthE2eResetResult,
+  type BirthE2eRun,
+  type BirthE2eStage,
+  type BirthE2eStageKey,
+  type BirthE2eStartInput,
+  type BirthE2eSubStep,
+  type LoginEnv,
 } from '@zhiban/contracts';
 import { AppError } from './errors.ts';
 import type { createStore } from './store.ts';
@@ -51,164 +59,90 @@ const EXPLAIN_PATHS: Record<LoginEnv, string> = {
 const ENDPOINTS = {
   loginSso: '/smzy/shspace/loginsso/in',
   deleteBron: '/smzy/shspacelife/onething/bron/deleteBron',
-  getYcfInfo: '/smzy/shspace/onething/bron/getYcfInfo',
-  provinceCheck: '/smzy/shspace/onething/bron/bornFatherAndMotherProvince',
-  motherConfirm: '/smzy/onething-born-sh/api/v1/born/mother/authorization/confirm',
   saveBornDataV1: '/smzy/onething-born-sh/api/v1/born/mother/saveBornData',
   myApplies: '/smzy/onething-born-sh/api/v1/born/mother/applies/mine',
   pendingFatherSign: '/smzy/onething-born-sh/api/v1/born/mother/applies/pending-father-sign',
 };
 
-function makeInitialStages(mode: BirthE2eMode, env: LoginEnv): BirthE2eStage[] {
-  const precheckSteps: BirthE2eSubStep[] = [
-    { id: 'sso', title: '母亲账号 OAuth + SSO 登录', status: 'pending', endpoint: ENDPOINTS.loginSso },
-    { id: 'ycf', title: '分娩信息与父母户籍核验', status: 'pending', endpoint: ENDPOINTS.getYcfInfo },
-    {
-      id: 'reset',
-      title: env === 'production' ? '生产安全护栏：自动禁用撤件' : '测试环境静默清理在办数据 (deleteBron)',
-      status: 'pending',
-      endpoint: ENDPOINTS.deleteBron,
-    },
+const BINARY_MIME_RE = /^(application\/pdf|image\/|audio\/|video\/|application\/octet-stream|application\/zip)/i;
+
+export function makeInitialStages(
+  env: LoginEnv,
+  enabledStages?: readonly BirthE2eModuleKey[],
+  selectedMatters?: readonly BirthE2eMatterKey[],
+): BirthE2eStage[] {
+  const enabledSet = new Set<BirthE2eModuleKey>(normalizeBirthE2eEnabledStages(enabledStages));
+  const selectedSet = new Set<BirthE2eMatterKey>(selectedMatters ?? DEFAULT_BIRTH_E2E_SELECTED_MATTERS);
+  const hasTab3 =
+    selectedSet.has('social_card') || selectedSet.has('medical_insurance') || selectedSet.has('medical_booklet');
+
+  const fatherAuthEnabled = enabledSet.has('father_auth');
+  const motherSubmitEnabled = enabledSet.has('mother_submit');
+  const fatherSignEnabled = enabledSet.has('father_sign');
+
+  const fatherAuthStatus: BirthE2eSubStep['status'] = fatherAuthEnabled ? 'pending' : 'skip';
+  const fatherAuthSteps: BirthE2eSubStep[] = [
+    { id: 'father_login', title: '登录', status: fatherAuthStatus },
+    { id: 'father_accredit', title: '填写母亲信息', status: fatherAuthStatus },
+    { id: 'father_revoke', title: '撤销授权', status: fatherAuthStatus },
+    { id: 'father_material', title: '材料上传', status: fatherAuthStatus },
+    { id: 'father_form', title: '信息填报', status: fatherAuthStatus },
   ];
-  const fatherAuthSteps: BirthE2eSubStep[] =
-    mode === 'fast'
-      ? [{ id: 'confirm', title: '母亲授权确认获取 X-Born-Auth-Id', status: 'pending', endpoint: ENDPOINTS.motherConfirm }]
-      : mode === 'ui'
-        ? [
-            { id: 'father_login', title: '父亲扫码/SSO 登录并进入授权页', status: 'pending' },
-            { id: 'father_confirm', title: '核验授权协议并确认授权母亲代办', status: 'pending' },
-          ]
-        : [{ id: 'skip_auth', title: '仅父亲签章模式跳过前置授权', status: 'skip' }];
 
-  const motherSubmitSteps: BirthE2eSubStep[] =
-    mode === 'fast'
-      ? [
-          { id: 'payload', title: '装配预填模板（父母联动替换 + 唯一 gjbm）', status: 'pending' },
-          { id: 'save', title: '调用 saveBornData(v1) 生成办件', status: 'pending', endpoint: ENDPOINTS.saveBornDataV1 },
-          { id: 'lookup', title: '回查新生办件编码 applyNo', status: 'pending', endpoint: ENDPOINTS.myApplies },
-        ]
-      : mode === 'ui'
-        ? [
-            { id: 'mother_prep', title: '事项说明与母亲授权确认', status: 'pending' },
-            { id: 'mother_guide', title: '条件预检、材料上传与智能引导', status: 'pending' },
-            { id: 'form_tab1', title: 'Tab 1 · 基本信息', status: 'pending' },
-            { id: 'form_tab2', title: 'Tab 2 · 婴儿落户信息', status: 'pending' },
-            { id: 'form_tab3', title: 'Tab 3 · 婴儿社保卡及医保参保', status: 'pending' },
-            { id: 'form_tab4', title: 'Tab 4 · 产妇生育保险待遇', status: 'pending' },
-            { id: 'form_tab5', title: 'Tab 5 · 育儿补贴', status: 'pending' },
-            { id: 'form_tab6', title: 'Tab 6 · 少儿住院互助基金', status: 'pending' },
-            { id: 'form_tab7', title: 'Tab 7 · 物流信息', status: 'pending' },
-            { id: 'form_tab8', title: 'Tab 8 · 附件与签章提交', status: 'pending' },
-            { id: 'ui_submit', title: '母亲电子签章并提交生成办件', status: 'pending', endpoint: ENDPOINTS.saveBornDataV1 },
-          ]
-        : [{ id: 'skip_submit', title: '仅父亲签章模式跳过母亲填表', status: 'skip' }];
+  const motherStatus: BirthE2eSubStep['status'] = motherSubmitEnabled ? 'pending' : 'skip';
+  const motherSubmitSteps: BirthE2eSubStep[] = [
+    { id: 'mother_prep', title: '事项说明与母亲授权确认', status: motherStatus },
+    { id: 'mother_guide', title: '条件预检、材料上传与智能引导', status: motherStatus },
+    { id: 'form_tab1', title: '基本信息', status: motherStatus },
+    { id: 'form_tab2', title: '婴儿落户信息', status: motherStatus },
+    ...(hasTab3 ? [{ id: 'form_tab3', title: '婴儿社保卡及医保参保', status: motherStatus }] : []),
+    ...(selectedSet.has('maternity_insurance')
+      ? [{ id: 'form_tab4', title: '产妇生育保险待遇', status: motherStatus }]
+      : []),
+    ...(selectedSet.has('childcare_subsidy') ? [{ id: 'form_tab5', title: '育儿补贴', status: motherStatus }] : []),
+    ...(selectedSet.has('children_fund')
+      ? [{ id: 'form_tab6', title: '少儿住院互助基金', status: motherStatus }]
+      : []),
+    { id: 'form_tab7', title: '物流信息', status: motherStatus },
+    { id: 'form_tab8', title: '附件与签章提交', status: motherStatus },
+    { id: 'ui_submit', title: '母亲电子签章并提交生成办件', status: motherStatus, endpoint: ENDPOINTS.saveBornDataV1 },
+  ];
 
-  const fatherSignSteps: BirthE2eSubStep[] =
-    mode === 'fast'
-      ? [{ id: 'skip_sign', title: '极速造件不含 UI 签章，可切「仅父亲签章」继续闭环', status: 'skip' }]
-      : env === 'production'
-        ? [{ id: 'prod_trim', title: '生产环境强制 --trim 护栏：命中首个保存接口即止步', status: 'pending' }]
-        : [
-            { id: 'sign_entry', title: '父亲登录待签办件并预览申请表 PDF', status: 'pending' },
-            { id: 'sign_finish', title: '完成手写签章并确认流转至受理', status: 'pending' },
-          ];
+  const fatherSignSteps: BirthE2eSubStep[] = !fatherSignEnabled
+    ? [
+        { id: 'sign_entry', title: '父亲登录待签办件并预览申请表 PDF', status: 'skip' },
+        { id: 'sign_finish', title: '完成手写签章并确认流转至受理', status: 'skip' },
+      ]
+    : env === 'production'
+      ? [{ id: 'prod_trim', title: '生产环境强制 --trim 护栏：命中首个保存接口即止步', status: 'pending' }]
+      : [
+          { id: 'sign_entry', title: '父亲登录待签办件并预览申请表 PDF', status: 'pending' },
+          { id: 'sign_finish', title: '完成手写签章并确认流转至受理', status: 'pending' },
+        ];
 
   return [
-    { key: 'precheck', title: '前置自检', status: 'pending', steps: precheckSteps },
-    { key: 'father_auth', title: '父亲授权', status: mode === 'sign' ? 'skip' : 'pending', steps: fatherAuthSteps },
-    { key: 'mother_submit', title: '母亲填表提交', status: mode === 'sign' ? 'skip' : 'pending', steps: motherSubmitSteps },
-    { key: 'father_sign', title: '父亲签章', status: mode === 'fast' ? 'skip' : 'pending', steps: fatherSignSteps },
+    {
+      key: 'father_auth',
+      title: '父亲填报',
+      status: fatherAuthEnabled ? 'pending' : 'skip',
+      ...(fatherAuthEnabled ? {} : { summary: '未启用，已跳过' }),
+      steps: fatherAuthSteps,
+    },
+    {
+      key: 'mother_submit',
+      title: '母亲填报',
+      status: motherSubmitEnabled ? 'pending' : 'skip',
+      ...(motherSubmitEnabled ? {} : { summary: '未启用，已跳过' }),
+      steps: motherSubmitSteps,
+    },
+    {
+      key: 'father_sign',
+      title: '父亲签章',
+      status: fatherSignEnabled ? 'pending' : 'skip',
+      ...(fatherSignEnabled ? {} : { summary: '未启用，已跳过' }),
+      steps: fatherSignSteps,
+    },
   ];
-}
-
-function setFieldValue(list: Array<Record<string, unknown>> | undefined, keys: string[], value: string): boolean {
-  if (!Array.isArray(list) || !value) return false;
-  let updated = false;
-  for (const item of list) {
-    const id = String(item?.id ?? '');
-    if (!id) continue;
-    for (const key of keys) {
-      if (id === key || id.endsWith(`^${key}`)) {
-        item.value = value;
-        updated = true;
-        break;
-      }
-    }
-  }
-  return updated;
-}
-
-export function buildSaveBornPayload(
-  templateObj: Record<string, unknown>,
-  pair: BirthE2ePair,
-  overrides: BirthE2eOverrides,
-): { body: Record<string, unknown>; gjbm: string; replacedCount: number } {
-  const body = JSON.parse(JSON.stringify(templateObj)) as Record<string, unknown>;
-  const pj = (body.paramsJson && typeof body.paramsJson === 'object' ? body.paramsJson : body) as Record<string, unknown>;
-  const fieldList = Array.isArray(pj.fieldList) ? (pj.fieldList as Array<Record<string, unknown>>) : [];
-  const commonField = Array.isArray(pj.commonField) ? (pj.commonField as Array<Record<string, unknown>>) : [];
-
-  let replacedCount = 0;
-  const apply = (keys: string[], val: string) => {
-    if (!val) return;
-    const hitA = setFieldValue(fieldList, keys, val);
-    const hitB = setFieldValue(commonField, keys, val);
-    if (hitA || hitB) replacedCount += 1;
-  };
-
-  const motherName = cleanPersonName(pair.motherName);
-  const fatherName = cleanPersonName(pair.fatherName);
-
-  // 自动联动替换父母三要素（兼容 fieldList 与 commonField 全套命名）
-  apply(['MQXM', 'motherName', 'mqxm'], motherName);
-  apply(['MQSFZH', 'MQZJHM', 'motherIdCard', 'motherCardNum', 'mqsfzh', 'mqzjhm'], pair.motherIdCard);
-  apply(['MQLXDH', 'MQSJHM', 'motherPhone', 'motherMobilePhone', 'mqlxdh', 'mqsjhm', 'cellno'], pair.motherPhone);
-  apply(['FQXM', 'fatherName', 'fqxm'], fatherName);
-  apply(['FQSFZH', 'FQZJHM', 'fatherIdCard', 'fatherCardNum', 'fqsfzh', 'fqzjhm'], pair.fatherIdCard);
-  apply(['FQLXDH', 'FQSJHM', 'fatherPhone', 'fatherMobilePhone', 'fqlxdh', 'fqsjhm'], pair.fatherPhone);
-
-  // 按需覆写业务字段（留空则沿用预填模板，收件人默认随母亲信息联动）
-  apply(['XSEXM', 'babyName', 'xsexm'], overrides.babyName);
-  apply(['SYFS', 'syfs'], overrides.syfs);
-  apply(['KHH', 'bankName', 'khh'], overrides.bankName);
-  apply(['YHZH', 'bankCardNo', 'yhzh'], overrides.bankCardNo);
-  apply(['SJRXM', 'receiverName', 'receivePerson', 'sjrxm', 'shrxm'], overrides.receiverName || motherName);
-  apply(['SJRDH', 'receiverPhone', 'receivePhone', 'sjrdh', 'shrlxdh'], overrides.receiverPhone || pair.motherPhone);
-  apply(['SJRDZ', 'receiverAddress', 'sjrdz'], overrides.receiverAddress);
-
-  const prevGjbm = String(pj.gjbm || '');
-  const derivedPrefix = prevGjbm ? prevGjbm.split('_')[0].replace(/\d+$/, '') || 'TESTGJBM' : 'TESTGJBM001';
-  const prefix = overrides.gjbmPrefix.trim() || derivedPrefix;
-  const gjbm = `${prefix}_${Date.now()}`;
-  pj.gjbm = gjbm;
-  for (const f of fieldList) {
-    const id = String(f?.id ?? '');
-    if ((id === 'gjbm' || id.endsWith('^gjbm')) && f.value) {
-      f.value = gjbm;
-    }
-  }
-  return { body, gjbm, replacedCount };
-}
-
-function extractApplyNo(parsed: unknown): string {
-  if (!parsed || typeof parsed !== 'object') return '';
-  const data = (parsed as Record<string, unknown>).data;
-  if (typeof data === 'string') return /^L\w+$/i.test(data.trim()) ? data.trim() : '';
-  if (Array.isArray(data)) {
-    for (const item of data) {
-      if (item && typeof item === 'object') {
-        const rec = item as Record<string, unknown>;
-        const candidate = rec.applyNo || rec.mainApplyNo || rec.LApplyNo || rec.apply_no;
-        if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
-      }
-    }
-  }
-  if (data && typeof data === 'object') {
-    const rec = data as Record<string, unknown>;
-    const candidate = rec.applyNo || rec.mainApplyNo || rec.LApplyNo || rec.apply_no;
-    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
-  }
-  return '';
 }
 
 function parseJsonSafe(text: string): Record<string, unknown> | null {
@@ -220,7 +154,24 @@ function parseJsonSafe(text: string): Record<string, unknown> | null {
   }
 }
 
-async function createSsoSession(env: LoginEnv, userId: string, fetcher: Fetcher, signal?: AbortSignal) {
+function headersToObject(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((v, k) => {
+    out[k] = v;
+  });
+  return out;
+}
+
+type TraceRecorder = (input: Omit<BirthE2eApiTrace, 'id' | 'runId' | 'seq'>) => void;
+
+async function createSsoSession(
+  env: LoginEnv,
+  userId: string,
+  fetcher: Fetcher,
+  signal?: AbortSignal,
+  onTrace?: TraceRecorder,
+  getStage?: () => BirthE2eStageKey | 'other',
+) {
   const origin = ORIGINS[env];
   const timeoutSignal = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000));
 
@@ -275,6 +226,8 @@ async function createSsoSession(env: LoginEnv, userId: string, fetcher: Fetcher,
     origin,
     cookieHeader,
     async request(path: string, init: { method?: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string> } = {}) {
+      const method = init.method || 'GET';
+      const url = `${origin}${path}`;
       const headers: Record<string, string> = {
         Accept: 'application/json, text/plain, */*',
         Origin: origin,
@@ -283,49 +236,101 @@ async function createSsoSession(env: LoginEnv, userId: string, fetcher: Fetcher,
       };
       const ck = cookieHeader();
       if (ck) headers.Cookie = ck;
-      let bodyText: string | undefined;
+      let bodyText = '';
       if (init.body !== undefined) {
         headers['Content-Type'] = headers['Content-Type'] || 'application/json';
         bodyText = typeof init.body === 'string' ? init.body : JSON.stringify(init.body);
       }
-      const res = await fetcher(`${origin}${path}`, {
-        method: init.method || 'GET',
-        headers,
-        ...(bodyText !== undefined ? { body: bodyText } : {}),
-        signal: timeoutSignal(),
-        redirect: 'manual',
-      });
-      const text = await res.text();
-      return { status: res.status, text, json: parseJsonSafe(text) };
+      const startAt = Date.now();
+      try {
+        const res = await fetcher(url, {
+          method,
+          headers,
+          ...(init.body !== undefined ? { body: bodyText } : {}),
+          signal: timeoutSignal(),
+          redirect: 'manual',
+        });
+        const text = await res.text();
+        const json = parseJsonSafe(text);
+        const durationMs = Date.now() - startAt;
+        const bizBad = Boolean(
+          json &&
+            ((json.errorCode !== undefined && json.errorCode !== 0 && json.errorCode !== '0' && json.errorCode !== 200) ||
+              (json.result !== undefined && json.result !== 0 && json.result !== '0' && json.result !== 1)),
+        );
+        onTrace?.({
+          ts: startAt,
+          stage: getStage ? getStage() : 'other',
+          method,
+          url,
+          path: toShortApiPath(url),
+          status: res.status,
+          ok: res.status >= 200 && res.status < 400 && !bizBad,
+          durationMs,
+          reqHeaders: { ...headers },
+          reqBody: bodyText,
+          resHeaders: headersToObject(res.headers),
+          resBody: text,
+          isSaveBornData: path.includes('saveBornData'),
+        });
+        return { status: res.status, text, json };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        onTrace?.({
+          ts: startAt,
+          stage: getStage ? getStage() : 'other',
+          method,
+          url,
+          path: toShortApiPath(url),
+          status: 0,
+          ok: false,
+          durationMs: Date.now() - startAt,
+          reqHeaders: { ...headers },
+          reqBody: bodyText,
+          resHeaders: {},
+          resBody: '',
+          errorText: msg,
+          isSaveBornData: path.includes('saveBornData'),
+        });
+        throw err;
+      }
     },
   };
 }
 
-function diagnoseFailure(errorText: string, mode: BirthE2eMode, env: LoginEnv): BirthE2eDiagnosis {
+function diagnoseFailure(errorText: string, env: LoginEnv): BirthE2eDiagnosis {
   if (/请勿重复提交|在办/.test(errorText)) {
     return {
       title: '命中重复提交拦截',
       detail: errorText,
       suggestion:
         env === 'test'
-          ? '可在「高级配置」中点击「手动撤件 (deleteBron)」清理在办数据后重试，或确认已开启测试环境自动撤件。'
-          : '生产环境禁止自动撤件，请更换其他测试账号对或确认当前账号无在办记录。',
+          ? '可在「系统配置」中点击「手动撤件 (deleteBron)」清理在办数据后重试，或确认已开启测试环境自动撤件。'
+          : '生产环境禁止自动撤件，请更换其他验证账号或确认当前账号无在办记录。',
       level: 'error',
     };
   }
-  if (/模板|template/i.test(errorText)) {
+  if (/缺少必填|MISSING_FILL_DATA/.test(errorText)) {
     return {
-      title: '缺少极速造件请求模板',
+      title: '验证账号信息不完整',
       detail: errorText,
-      suggestion: '打开右上角「高级配置」，填写本地 saveBornData JSON 模板路径或粘贴一次抓包 JSON 模板即可永久复用。',
+      suggestion: '返回首页点击该验证账号卡片右上角的编辑图标，补全缺失字段后再重新运行。',
       level: 'warning',
     };
   }
-  if (/引擎|engineDir|run-e2e|replay/i.test(errorText)) {
+  if (/材料上传图片|材料图片/.test(errorText)) {
     return {
-      title: '未配置本地 UI 回放引擎目录',
+      title: '未配置材料上传图片',
       detail: errorText,
-      suggestion: '打开右上角「高级配置」填入本地 sh_bron 目录路径（含 regression/bin/run-e2e.js），或先切换「极速造件」直接接口造件。',
+      suggestion: '打开右上角「系统配置」，在「材料上传图片」中上传一张图片或填写本机图片路径后重试。',
+      level: 'warning',
+    };
+  }
+  if (/Chrome|Edge|浏览器/.test(errorText)) {
+    return {
+      title: '未找到本机浏览器可执行文件',
+      detail: errorText,
+      suggestion: '请确认已安装 Google Chrome，或在右上角「系统配置」中手动填写 Chrome 可执行文件路径。',
       level: 'warning',
     };
   }
@@ -333,7 +338,7 @@ function diagnoseFailure(errorText: string, mode: BirthE2eMode, env: LoginEnv): 
     return {
       title: '生产环境写入安全闸已拦截',
       detail: errorText,
-      suggestion: '为防止误造生产办件，默认禁止生产真实提交。如确需执行，请在「高级配置」中显式开启「允许生产环境真实提交」。',
+      suggestion: '为防止误造生产办件，默认禁止生产真实提交。如确需执行，请在「系统配置」中显式开启「允许生产环境真实提交」。',
       level: 'warning',
     };
   }
@@ -346,9 +351,9 @@ function diagnoseFailure(errorText: string, mode: BirthE2eMode, env: LoginEnv): 
     };
   }
   return {
-    title: `${mode === 'fast' ? '极速造件' : mode === 'ui' ? '全流程模拟' : '仅父亲签章'}执行异常`,
+    title: '全流程测试执行异常',
     detail: errorText,
-    suggestion: '可核对右侧定格画面中的校验提示或弹窗，修复后重新执行。',
+    suggestion: '可切换到「接口明细」排查完整原始出入参，或核对右侧定格画面中的校验提示。',
     level: 'error',
   };
 }
@@ -387,6 +392,27 @@ export function createBirthE2eRunner(options: {
     notifyRun(run);
   };
 
+  const makeTraceRecorder = (run: BirthE2eRun): TraceRecorder => {
+    let seq = 0;
+    return input => {
+      if (!isTraceableBusinessApiUrl(input.url)) return;
+      seq += 1;
+      const trace: BirthE2eApiTrace = {
+        id: randomUUID(),
+        runId: run.id,
+        seq,
+        ...input,
+      };
+      try {
+        options.store.addBirthE2eTrace(trace);
+        run.traceCount = seq;
+        notifyRun(run);
+      } catch {
+        // ignore if run was deleted concurrently
+      }
+    };
+  };
+
   const pushLiveFrame = (runId: string, frame: Buffer) => {
     screenFrames.set(runId, frame);
     if (screenFrames.size > 6) {
@@ -409,6 +435,15 @@ export function createBirthE2eRunner(options: {
     frameSubscribers.delete(runId);
   };
 
+  const PAGE_TO_FATHER_STEP: Record<string, string> = {
+    explain: 'father_login',
+    accredit: 'father_accredit',
+    'father-auth-view': 'father_revoke',
+    'father-auth-material': 'father_material',
+    'father-auth-form': 'father_form',
+    success: 'father_form',
+  };
+
   const PAGE_TO_MOTHER_STEP: Record<string, string> = {
     explain: 'mother_prep',
     accredit: 'mother_prep',
@@ -426,6 +461,57 @@ export function createBirthE2eRunner(options: {
     'form-tab8': 'form_tab8',
     'sign-pad': 'ui_submit',
     success: 'ui_submit',
+  };
+
+  const syncFatherStepFromPage = (
+    run: BirthE2eRun,
+    pageId: string,
+    action: string,
+    tracker: { visited: Set<string>; startedAt: Map<string, number>; maxIdx: number },
+  ) => {
+    const targetStepId = PAGE_TO_FATHER_STEP[pageId];
+    if (!targetStepId) return;
+    const st = run.stages.find(s => s.key === 'father_auth');
+    if (!st) return;
+    const targetIdx = st.steps.findIndex(s => s.id === targetStepId);
+    if (targetIdx < 0) return;
+
+    const now = Date.now();
+    // 撤回后会短暂回到 explain / accredit 重进流程，不回退已完成步骤状态
+    if (targetIdx < tracker.maxIdx) {
+      const currentStep = st.steps[tracker.maxIdx];
+      if (currentStep) currentStep.detail = action;
+      persistRun(run);
+      return;
+    }
+
+    tracker.maxIdx = targetIdx;
+    tracker.visited.add(targetStepId);
+    if (!tracker.startedAt.has(targetStepId)) {
+      tracker.startedAt.set(targetStepId, now);
+    }
+
+    st.steps.forEach((step, idx) => {
+      if (idx < targetIdx) {
+        if (tracker.visited.has(step.id)) {
+          if (step.status !== 'pass') {
+            step.status = 'pass';
+            const started = tracker.startedAt.get(step.id);
+            if (started && step.durationMs == null) step.durationMs = now - started;
+          }
+        } else {
+          step.status = 'skip';
+          step.detail = step.id === 'father_revoke' ? '无已有授权记录，已跳过' : '本次流程未涉及，自动跳过';
+        }
+      } else if (idx === targetIdx) {
+        step.status = 'running';
+        step.detail = action;
+      } else {
+        step.status = 'pending';
+        step.detail = undefined;
+      }
+    });
+    persistRun(run);
   };
 
   const syncMotherStepFromPage = (
@@ -471,7 +557,7 @@ export function createBirthE2eRunner(options: {
     persistRun(run);
   };
 
-  const recordFrame = (run: BirthE2eRun, info: StateMachineProgress, stageKey?: BirthE2eStage['key']) => {
+  const recordFrame = (run: BirthE2eRun, info: StateMachineProgress, stageKey?: BirthE2eStageKey) => {
     run.currentPageId = info.pageId;
     run.currentPageTitle = info.pageTitle;
     run.currentAction = info.action;
@@ -516,7 +602,7 @@ export function createBirthE2eRunner(options: {
 
   const updateStage = (
     run: BirthE2eRun,
-    key: BirthE2eStage['key'],
+    key: BirthE2eStageKey,
     patch: Partial<Pick<BirthE2eStage, 'status' | 'summary' | 'durationMs'>>,
   ) => {
     const st = run.stages.find(s => s.key === key);
@@ -527,7 +613,7 @@ export function createBirthE2eRunner(options: {
 
   const updateSubStep = (
     run: BirthE2eRun,
-    stageKey: BirthE2eStage['key'],
+    stageKey: BirthE2eStageKey,
     stepId: string,
     patch: Partial<Pick<BirthE2eSubStep, 'status' | 'detail' | 'durationMs'>>,
   ) => {
@@ -538,94 +624,83 @@ export function createBirthE2eRunner(options: {
     persistRun(run);
   };
 
-  function resolveTemplateObj(config: BirthE2eConfig): Record<string, unknown> {
-    if (config.templateJson.trim()) {
-      const parsed = parseJsonSafe(config.templateJson.trim());
-      if (!parsed) throw new Error('高级配置中的 saveBornData JSON 模板格式无效，请检查 JSON 语法');
-      return parsed;
-    }
-    if (config.templatePath.trim()) {
-      const abs = resolve(config.templatePath.trim());
-      if (!existsSync(abs)) throw new Error(`未找到模板文件：${abs}`);
-      const parsed = parseJsonSafe(readFileSync(abs, 'utf8'));
-      if (!parsed) throw new Error(`模板文件不是有效的 JSON 对象：${abs}`);
-      return parsed;
-    }
-    const builtinPath = join(import.meta.dirname, 'birth-e2e-assets', 'saveBornData_v1.json');
-    const builtin = parseJsonSafe(readFileSync(builtinPath, 'utf8'));
-    if (!builtin) throw new Error('内置默认 saveBornData 模板读取失败');
-    return builtin;
-  }
-
-  async function runSampleFlow(run: BirthE2eRun, pair: BirthE2ePair, config: BirthE2eConfig, signal: AbortSignal) {
-    const tPre = Date.now();
-    updateStage(run, 'precheck', { status: 'running', summary: '正在执行前置自检…' });
-    updateSubStep(run, 'precheck', 'sso', { status: 'running' });
-    pushLog(run, 'info', `[样例模式] 模拟母亲账号 ${pair.motherName} (${pair.motherUserId}) SSO 登录`, 'precheck');
-    await sleep(stepDelayMs, signal);
-    updateSubStep(run, 'precheck', 'sso', { status: 'pass', durationMs: 180, detail: 'SESSION 已就绪' });
-
-    updateSubStep(run, 'precheck', 'ycf', { status: 'running' });
-    await sleep(stepDelayMs, signal);
-    updateSubStep(run, 'precheck', 'ycf', { status: 'pass', durationMs: 210, detail: `分娩记录与户籍核验通过${pair.regionTag ? `（${pair.regionTag}）` : ''}` });
-
-    updateSubStep(run, 'precheck', 'reset', { status: 'running' });
-    await sleep(stepDelayMs, signal);
-    if (run.env === 'production') {
-      updateSubStep(run, 'precheck', 'reset', { status: 'skip', durationMs: 0, detail: '生产环境自动禁用 deleteBron' });
-    } else {
-      updateSubStep(run, 'precheck', 'reset', { status: 'pass', durationMs: 160, detail: '测试环境在办数据已静默清理' });
-    }
-    updateStage(run, 'precheck', { status: 'pass', durationMs: Date.now() - tPre, summary: '前置自检全部通过' });
-
+  async function runSampleFlow(run: BirthE2eRun, pair: BirthE2ePair, signal: AbortSignal) {
+    const recordTrace = makeTraceRecorder(run);
+    const origin = ORIGINS[run.env];
+    const enabled = new Set<BirthE2eModuleKey>(run.enabledStages ?? ALL_BIRTH_E2E_MODULES);
     const sampleApplyNo = `L310115${new Date().toISOString().slice(0, 10).replace(/-/g, '')}${String(Math.floor(1000 + Math.random() * 8999))}`;
-    const sampleGjbm = `${config.overrides.gjbmPrefix || 'TESTGJBM001'}_${Date.now()}`;
+    const sampleGjbm = String(Date.now());
 
-    if (run.mode !== 'sign') {
+    if (enabled.has('father_auth')) {
       const tAuth = Date.now();
-      updateStage(run, 'father_auth', { status: 'running', summary: '正在执行父亲授权…' });
-      const firstAuthId = run.stages[1].steps[0]?.id;
-      if (firstAuthId) {
-        updateSubStep(run, 'father_auth', firstAuthId, { status: 'running' });
-        pushLog(run, 'info', `[样例模式] 父亲 ${pair.fatherName} 授权确认中`, 'father_auth');
+      updateStage(run, 'father_auth', { status: 'running', summary: '正在执行父亲填报…' });
+      const fatherStage = run.stages.find(s => s.key === 'father_auth');
+      for (const step of fatherStage?.steps || []) {
+        if (step.id === 'father_revoke') {
+          updateSubStep(run, 'father_auth', step.id, { status: 'skip', durationMs: 0, detail: '无已有授权记录，已跳过' });
+          continue;
+        }
+        updateSubStep(run, 'father_auth', step.id, { status: 'running' });
+        pushLog(run, 'info', `[样例模式] 父亲 ${pair.fatherName} · ${step.title}`, 'father_auth');
         await sleep(stepDelayMs, signal);
-        updateSubStep(run, 'father_auth', firstAuthId, {
-          status: 'pass',
-          durationMs: 240,
-          detail: run.mode === 'fast' ? '已获取 X-Born-Auth-Id (…a94f2c18)' : '父亲授权页确认通过',
-        });
+        updateSubStep(run, 'father_auth', step.id, { status: 'pass', durationMs: 180, detail: `${step.title}完成` });
       }
-      if (run.stages[1].steps[1]) {
-        updateSubStep(run, 'father_auth', run.stages[1].steps[1].id, { status: 'pass', durationMs: 190, detail: '授权协议已勾选确认' });
-      }
-      updateStage(run, 'father_auth', { status: 'pass', durationMs: Date.now() - tAuth, summary: '父亲授权完成' });
+      recordTrace({
+        ts: Date.now(),
+        stage: 'father_auth',
+        method: 'GET',
+        url: `${origin}/smzy/onething-born-sh/api/v1/born/father/authorization/record`,
+        path: '/api/v1/born/father/authorization/record',
+        status: 200,
+        ok: true,
+        durationMs: 180,
+        reqHeaders: { Accept: 'application/json' },
+        reqBody: '',
+        resHeaders: { 'Content-Type': 'application/json' },
+        resBody: JSON.stringify({ errorCode: 0, result: 0, data: null }),
+      });
+      updateStage(run, 'father_auth', { status: 'pass', durationMs: Date.now() - tAuth, summary: '父亲填报完成' });
+    }
 
+    if (enabled.has('mother_submit')) {
       const tSub = Date.now();
-      updateStage(run, 'mother_submit', { status: 'running', summary: '正在提交出生一件事表单…' });
-      for (const step of run.stages[2].steps) {
+      updateStage(run, 'mother_submit', { status: 'running', summary: '正在执行母亲填报…' });
+      const motherStage = run.stages.find(s => s.key === 'mother_submit');
+      for (const step of motherStage?.steps || []) {
         updateSubStep(run, 'mother_submit', step.id, { status: 'running' });
         pushLog(run, 'info', `[样例模式] ${step.title}`, 'mother_submit');
         await sleep(stepDelayMs, signal);
         updateSubStep(run, 'mother_submit', step.id, {
           status: 'pass',
-          durationMs: 260,
-          detail:
-            step.id === 'payload'
-              ? `已联动替换父母信息，gjbm=${sampleGjbm}`
-              : step.id === 'lookup' || step.id === 'ui_submit'
-                ? `生成办件编码 ${sampleApplyNo}`
-                : '校验通过',
+          durationMs: 220,
+          detail: step.id === 'ui_submit' ? `生成办件编码 ${sampleApplyNo}` : '校验通过',
         });
       }
+      recordTrace({
+        ts: Date.now(),
+        stage: 'mother_submit',
+        method: 'POST',
+        url: `${origin}${ENDPOINTS.saveBornDataV1}`,
+        path: ENDPOINTS.saveBornDataV1,
+        status: 200,
+        ok: true,
+        durationMs: 520,
+        reqHeaders: { 'Content-Type': 'application/json' },
+        reqBody: JSON.stringify({ gjbm: sampleGjbm, motherName: pair.motherName, fatherName: pair.fatherName }),
+        resHeaders: { 'Content-Type': 'application/json' },
+        resBody: JSON.stringify({ errorCode: 0, result: 0, message: '提交成功', data: { applyNo: sampleApplyNo } }),
+        isSaveBornData: true,
+      });
       run.gjbm = sampleGjbm;
       run.applyNo = sampleApplyNo;
       updateStage(run, 'mother_submit', { status: 'pass', durationMs: Date.now() - tSub, summary: `已生成办件 ${sampleApplyNo}` });
     }
 
-    if (run.mode !== 'fast') {
+    if (enabled.has('father_sign')) {
       const tSign = Date.now();
-      updateStage(run, 'father_sign', { status: 'running', summary: '正在执行父亲签章闭环…' });
-      for (const step of run.stages[3].steps) {
+      updateStage(run, 'father_sign', { status: 'running', summary: '正在执行父亲签章…' });
+      const signStage = run.stages.find(s => s.key === 'father_sign');
+      for (const step of signStage?.steps || []) {
         updateSubStep(run, 'father_sign', step.id, { status: 'running' });
         pushLog(run, 'info', `[样例模式] ${step.title}`, 'father_sign');
         await sleep(stepDelayMs, signal);
@@ -635,7 +710,6 @@ export function createBirthE2eRunner(options: {
           detail: run.env === 'production' ? '已命中生产 --trim 护栏安全止步' : 'PDF 预览与手写签章已完成',
         });
       }
-      if (!run.applyNo) run.applyNo = sampleApplyNo;
       updateStage(run, 'father_sign', {
         status: run.env === 'production' ? 'skip' : 'pass',
         durationMs: Date.now() - tSign,
@@ -645,171 +719,10 @@ export function createBirthE2eRunner(options: {
 
     run.diagnosis = {
       title: '全流程测试通过（样例模式）',
-      detail: `已生成办件 ${run.applyNo}，可直接跳转「办件查询」「办件比对」或「模拟办结」进行下游验证。`,
-      suggestion: '切换到真实接口模式后将直接请求政务外网接口执行。',
-      level: 'success',
-    };
-  }
-
-  async function runFastLiveFlow(
-    run: BirthE2eRun,
-    pair: BirthE2ePair,
-    config: BirthE2eConfig,
-    overrides: BirthE2eOverrides,
-    allowProdSubmit: boolean,
-    signal: AbortSignal,
-  ) {
-    // Stage 1: 前置自检
-    const tPre = Date.now();
-    updateStage(run, 'precheck', { status: 'running', summary: '正在登录并核验前置条件…' });
-
-    updateSubStep(run, 'precheck', 'sso', { status: 'running' });
-    pushLog(run, 'info', `母亲账号 ${pair.motherName} (${pair.motherUserId}) 发起 OAuth + SSO 登录 (${run.env})`, 'precheck');
-    const tSso = Date.now();
-    const sso = await createSsoSession(run.env, pair.motherUserId, fetcher, signal);
-    updateSubStep(run, 'precheck', 'sso', { status: 'pass', durationMs: Date.now() - tSso, detail: `已登录 ${sso.origin}` });
-
-    updateSubStep(run, 'precheck', 'ycf', { status: 'running' });
-    const tYcf = Date.now();
-    try {
-      const ycf = await sso.request(ENDPOINTS.getYcfInfo, { method: 'POST', body: {} });
-      const prov = await sso.request(ENDPOINTS.provinceCheck, { method: 'POST', body: {} });
-      pushLog(run, 'info', `前置核验响应：getYcfInfo HTTP ${ycf.status}，provinceCheck HTTP ${prov.status}`, 'precheck');
-      updateSubStep(run, 'precheck', 'ycf', {
-        status: 'pass',
-        durationMs: Date.now() - tYcf,
-        detail: `getYcfInfo HTTP ${ycf.status} · 户籍核验 HTTP ${prov.status}`,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      pushLog(run, 'warn', `前置自检接口异常（继续执行后续流程）：${msg}`, 'precheck');
-      updateSubStep(run, 'precheck', 'ycf', { status: 'pass', durationMs: Date.now() - tYcf, detail: `已记录告警：${msg.slice(0, 60)}` });
-    }
-
-    updateSubStep(run, 'precheck', 'reset', { status: 'running' });
-    if (run.env === 'production') {
-      pushLog(run, 'info', '生产环境安全护栏生效：已禁用 deleteBron 撤件', 'precheck');
-      updateSubStep(run, 'precheck', 'reset', { status: 'skip', durationMs: 0, detail: '生产环境禁止撤件' });
-    } else if (!config.autoResetInTest) {
-      pushLog(run, 'info', '已关闭测试环境自动撤件，跳过 deleteBron', 'precheck');
-      updateSubStep(run, 'precheck', 'reset', { status: 'skip', durationMs: 0, detail: '按配置跳过撤件' });
-    } else {
-      const tReset = Date.now();
-      const resetRes = await sso.request(ENDPOINTS.deleteBron, { method: 'GET' });
-      pushLog(run, 'info', `测试环境撤件 deleteBron HTTP ${resetRes.status}：${resetRes.text.slice(0, 200)}`, 'precheck');
-      updateSubStep(run, 'precheck', 'reset', {
-        status: 'pass',
-        durationMs: Date.now() - tReset,
-        detail: `HTTP ${resetRes.status} 已静默清理在办数据`,
-      });
-    }
-    updateStage(run, 'precheck', { status: 'pass', durationMs: Date.now() - tPre, summary: '前置自检完成' });
-
-    // Stage 2: 母亲授权确认获取 authId
-    const tAuth = Date.now();
-    updateStage(run, 'father_auth', { status: 'running', summary: '正在调用母亲授权确认接口…' });
-    updateSubStep(run, 'father_auth', 'confirm', { status: 'running' });
-    if (!pair.fatherIdCard || !pair.fatherPhone) {
-      throw new Error('极速造件需要父亲身份证号与手机号用于获取 X-Born-Auth-Id，请在「管理账号对」中补全');
-    }
-    const authRes = await sso.request(ENDPOINTS.motherConfirm, {
-      method: 'POST',
-      body: {
-        fatherName: cleanPersonName(pair.fatherName),
-        fatherCardId: pair.fatherIdCard,
-        fatherPhone: pair.fatherPhone,
-      },
-    });
-    const authData = authRes.json?.data && typeof authRes.json.data === 'object' ? (authRes.json.data as Record<string, unknown>) : null;
-    const authId = typeof authData?.authId === 'string' ? authData.authId : '';
-    const authOk = Boolean(authRes.json && (authRes.json.errorCode === 0 || authRes.json.result === 0) && authId);
-    if (!authOk) {
-      const errText = String(authRes.json?.errMsg || authRes.json?.message || `HTTP ${authRes.status}`);
-      updateSubStep(run, 'father_auth', 'confirm', { status: 'fail', durationMs: Date.now() - tAuth, detail: errText });
-      updateStage(run, 'father_auth', { status: 'fail', durationMs: Date.now() - tAuth, summary: errText });
-      throw new Error(`获取 X-Born-Auth-Id 失败：${errText}`);
-    }
-    pushLog(run, 'info', `已获取 X-Born-Auth-Id（尾段 …${authId.slice(-8)}）`, 'father_auth');
-    updateSubStep(run, 'father_auth', 'confirm', {
-      status: 'pass',
-      durationMs: Date.now() - tAuth,
-      detail: `X-Born-Auth-Id …${authId.slice(-8)}`,
-    });
-    updateStage(run, 'father_auth', { status: 'pass', durationMs: Date.now() - tAuth, summary: '授权确认通过' });
-
-    // Stage 3: saveBornData(v1)
-    const tSubmit = Date.now();
-    updateStage(run, 'mother_submit', { status: 'running', summary: '正在装配并提交 saveBornData(v1)…' });
-    if (run.env === 'production' && !allowProdSubmit) {
-      updateSubStep(run, 'mother_submit', 'payload', { status: 'fail', detail: '生产环境写入安全闸拦截' });
-      updateStage(run, 'mother_submit', { status: 'fail', durationMs: Date.now() - tSubmit, summary: '生产环境未授权真实提交' });
-      throw new Error('生产环境 saveBornData 被安全闸拦截：未在高级配置开启 allowProdSubmit');
-    }
-
-    updateSubStep(run, 'mother_submit', 'payload', { status: 'running' });
-    const tplObj = resolveTemplateObj(config);
-    const { body, gjbm, replacedCount } = buildSaveBornPayload(tplObj, pair, overrides);
-    run.gjbm = gjbm;
-    pushLog(run, 'info', `已装配 saveBornData 请求体，替换字段 ${replacedCount} 项，唯一 gjbm=${gjbm}`, 'mother_submit');
-    updateSubStep(run, 'mother_submit', 'payload', {
-      status: 'pass',
-      durationMs: 20,
-      detail: `gjbm=${gjbm}（联动替换 ${replacedCount} 项）`,
-    });
-
-    updateSubStep(run, 'mother_submit', 'save', { status: 'running' });
-    const tSave = Date.now();
-    const saveRes = await sso.request(ENDPOINTS.saveBornDataV1, {
-      method: 'POST',
-      body,
-      headers: { 'X-Born-Auth-Id': authId },
-    });
-    const saveOk = Boolean(
-      saveRes.json && (saveRes.json.errorCode === 0 || saveRes.json.result === 0 || saveRes.json.success === true),
-    );
-    const saveMsg = String(saveRes.json?.message || saveRes.json?.errMsg || saveRes.text.slice(0, 160));
-    pushLog(run, saveOk ? 'info' : 'error', `saveBornData(v1) HTTP ${saveRes.status}：${saveMsg}`, 'mother_submit');
-    if (!saveOk) {
-      updateSubStep(run, 'mother_submit', 'save', { status: 'fail', durationMs: Date.now() - tSave, detail: saveMsg });
-      updateStage(run, 'mother_submit', { status: 'fail', durationMs: Date.now() - tSubmit, summary: saveMsg });
-      throw new Error(`saveBornData 提交失败：HTTP ${saveRes.status} ${saveMsg}`);
-    }
-    updateSubStep(run, 'mother_submit', 'save', { status: 'pass', durationMs: Date.now() - tSave, detail: saveMsg || 'HTTP 200 成功' });
-
-    updateSubStep(run, 'mother_submit', 'lookup', { status: 'running' });
-    const tLookup = Date.now();
-    let applyNo = extractApplyNo(saveRes.json);
-    if (!applyNo) {
-      for (const path of [`${ENDPOINTS.pendingFatherSign}?pageNo=1&pageSize=10`, `${ENDPOINTS.myApplies}?pageNo=1&pageSize=10`]) {
-        const listRes = await sso.request(path, { method: 'GET' });
-        const dataObj = listRes.json?.data && typeof listRes.json.data === 'object' ? (listRes.json.data as Record<string, unknown>) : null;
-        const recs = Array.isArray(dataObj?.records) ? (dataObj.records as Array<Record<string, unknown>>) : [];
-        const firstNo = recs.find(r => typeof r?.applyNo === 'string' && r.applyNo.trim())?.applyNo;
-        if (typeof firstNo === 'string' && firstNo.trim()) {
-          applyNo = firstNo.trim();
-          break;
-        }
-      }
-    }
-    run.applyNo = applyNo;
-    pushLog(run, 'info', applyNo ? `回查到新生办件编码 applyNo=${applyNo}` : '接口提交成功，暂未从列表回查到 applyNo', 'mother_submit');
-    updateSubStep(run, 'mother_submit', 'lookup', {
-      status: 'pass',
-      durationMs: Date.now() - tLookup,
-      detail: applyNo ? `applyNo=${applyNo}` : '提交已成功（稍后可在办件列表查看）',
-    });
-    updateStage(run, 'mother_submit', {
-      status: 'pass',
-      durationMs: Date.now() - tSubmit,
-      summary: applyNo ? `已生成办件 ${applyNo}` : 'saveBornData 提交成功',
-    });
-
-    run.diagnosis = {
-      title: '极速造件执行通过',
-      detail: applyNo
-        ? `已成功生成办件 ${applyNo}（gjbm=${gjbm}），可直接进行办件详情查看、办件比对或模拟办结。`
-        : `saveBornData(v1) 已返回成功（gjbm=${gjbm}）。`,
-      suggestion: '如需继续验证父亲 PDF 签章，可切换到「仅父亲签章」模式。',
+      detail: run.applyNo
+        ? `已生成办件 ${run.applyNo}，可直接跳转「办件查询」「办件比对」「模拟办结」或查看全量「接口明细」。`
+        : '所选验证模块已全部执行通过（样例模式）。',
+      suggestion: '切换到真实接口模式后将直接驱动本机浏览器执行。',
       level: 'success',
     };
   }
@@ -818,7 +731,6 @@ export function createBirthE2eRunner(options: {
     run: BirthE2eRun,
     pair: BirthE2ePair,
     config: BirthE2eConfig,
-    overrides: BirthE2eOverrides,
     opts: { headed: boolean; pauseOnFail: boolean; sendMail: boolean },
     signal: AbortSignal,
   ) {
@@ -830,163 +742,225 @@ export function createBirthE2eRunner(options: {
     const explainUrl = origin + EXPLAIN_PATHS[run.env];
     const motherClean = cleanPersonName(pair.motherName);
     const fatherClean = cleanPersonName(pair.fatherName);
+    const recordTrace = makeTraceRecorder(run);
+    const enabled = new Set<BirthE2eModuleKey>(run.enabledStages ?? ALL_BIRTH_E2E_MODULES);
+    let currentStage: BirthE2eStageKey = (run.enabledStages?.[0] ?? 'father_auth');
+    let saveHit = false;
 
-    const tPre = Date.now();
-    updateStage(run, 'precheck', { status: 'running', summary: '正在初始化浏览器会话…' });
-    updateSubStep(run, 'precheck', 'sso', { status: 'running' });
-    pushLog(run, 'info', `复用本机浏览器（Playwright 常驻池）：${chromePath} (${opts.headed ? '有头观察' : '无头 + 实时预览屏'})`, 'precheck');
+    pushLog(run, 'info', `复用本机浏览器（Playwright 常驻池）：${chromePath} (${opts.headed ? '有头观察' : '无头 + 实时预览屏'})`, currentStage);
 
     const session = await acquireBrowserSession({ env: run.env, headed: opts.headed, customChromePath: customExe });
     let failedKeepOpen = false;
     let stopScreencast: (() => Promise<void>) | null = null;
     const recentApis: Array<{ url: string; status: number; at: number }> = [];
+
+    // 全周期挂载 Playwright 接口监听：100% 原始记录，不截断、不脱敏
+    const reqMetaMap = new Map<Request, { startedAt: number; stage: BirthE2eStageKey }>();
+    const onPageReq = (req: Request) => {
+      if (isApiTrafficUrl(req.url(), req.resourceType())) {
+        reqMetaMap.set(req, { startedAt: Date.now(), stage: currentStage });
+      }
+    };
+    const onPageResp = (resp: PwResponse) => {
+      const req = resp.request();
+      const url = resp.url();
+      if (!isApiTrafficUrl(url, req.resourceType())) return;
+      const meta = reqMetaMap.get(req);
+      const startedAt = meta?.startedAt ?? Date.now();
+      const stage = meta?.stage ?? currentStage;
+      reqMetaMap.delete(req);
+      const status = resp.status();
+      const elapsedMs = Date.now() - startedAt;
+      const shortPath = toShortApiPath(url);
+      const isSave = url.includes('saveBornData');
+
+      recentApis.push({ url: url.slice(0, 180), status, at: Date.now() });
+      if (recentApis.length > 20) recentApis.shift();
+
+      if (isSave && status === 200) {
+        saveHit = true;
+        pushLog(run, 'info', '捕获到 saveBornData HTTP 200 响应', stage);
+      }
+
+      const resHeaders = resp.headers();
+      const ct = resHeaders['content-type'] || '';
+      const isBinary = BINARY_MIME_RE.test(ct);
+
+      void (async () => {
+        let reqHeaders: Record<string, string> = {};
+        try {
+          reqHeaders = await req.allHeaders();
+        } catch {
+          reqHeaders = req.headers();
+        }
+        const reqBody = req.postData() ?? '';
+        let resBody = '';
+        if (isBinary) {
+          try {
+            const buf = await resp.body();
+            resBody = `[binary content: ${ct}, ${buf.length} bytes]`;
+          } catch {
+            resBody = `[binary content: ${ct}]`;
+          }
+        } else {
+          try {
+            resBody = await resp.text();
+          } catch {
+            resBody = '';
+          }
+        }
+
+        const parsedRes = !isBinary && resBody ? parseJsonSafe(resBody) : null;
+        const bizBad = Boolean(
+          parsedRes &&
+            ((parsedRes.errorCode !== undefined &&
+              parsedRes.errorCode !== 0 &&
+              parsedRes.errorCode !== '0' &&
+              parsedRes.errorCode !== 200) ||
+              (parsedRes.result !== undefined && parsedRes.result !== 0 && parsedRes.result !== '0' && parsedRes.result !== 1)),
+        );
+
+        recordTrace({
+          ts: startedAt,
+          stage,
+          method: req.method(),
+          url,
+          path: shortPath,
+          status,
+          ok: status >= 200 && status < 400 && !bizBad,
+          durationMs: elapsedMs,
+          reqHeaders,
+          reqBody,
+          resHeaders,
+          resBody,
+          isSaveBornData: isSave,
+        });
+
+        const logPreview = isBinary ? resBody : resBody.replace(/\s+/g, ' ').trim().slice(0, 320);
+        const lvl = status >= 400 || bizBad ? 'warn' : 'info';
+        pushLog(run, lvl, `[API] ${req.method()} ${shortPath} -> ${status} (${elapsedMs}ms) ${logPreview ? `body=${logPreview}` : ''}`.trim(), stage);
+      })();
+    };
+    const onPageFail = (req: Request) => {
+      const meta = reqMetaMap.get(req);
+      if (!meta) return;
+      reqMetaMap.delete(req);
+      const elapsedMs = Date.now() - meta.startedAt;
+      const errText = req.failure()?.errorText || 'network failed';
+      const url = req.url();
+      const shortPath = toShortApiPath(url);
+      recordTrace({
+        ts: meta.startedAt,
+        stage: meta.stage,
+        method: req.method(),
+        url,
+        path: shortPath,
+        status: 0,
+        ok: false,
+        durationMs: elapsedMs,
+        reqHeaders: req.headers(),
+        reqBody: req.postData() ?? '',
+        resHeaders: {},
+        resBody: '',
+        errorText: errText,
+        isSaveBornData: url.includes('saveBornData'),
+      });
+      pushLog(run, 'warn', `[API FAIL] ${req.method()} ${shortPath} (${elapsedMs}ms) ${errText}`, meta.stage);
+    };
+
+    session.page.on('request', onPageReq);
+    session.page.on('response', onPageResp);
+    session.page.on('requestfailed', onPageFail);
+
     try {
       activeSession = session;
       stopScreencast = await session.startScreencast(buf => {
         pushLiveFrame(run.id, buf);
       });
 
-      const sso = await createSsoSession(run.env, pair.motherUserId, fetcher, signal);
-      if (run.mode !== 'sign') {
-        await session.loginWithUserId(origin, pair.motherUserId, signal);
-        const frame = await session.captureJpeg();
-        recordFrame(run, { pageId: 'sso', pageTitle: 'SSO 登录成功', action: `母亲 ${motherClean} 已登录`, frame }, 'precheck');
-        pushLog(run, 'info', `母亲账号 ${motherClean} 已通过 SSO 登录本机 Chrome`, 'precheck');
-      }
-      updateSubStep(run, 'precheck', 'sso', { status: 'pass', durationMs: Date.now() - tPre, detail: '本机 Chrome 实时投屏已就绪' });
-
-      updateSubStep(run, 'precheck', 'ycf', { status: 'running' });
-      const tYcf = Date.now();
-      try {
-        const ycf = await sso.request(ENDPOINTS.getYcfInfo, { method: 'POST', body: {} });
-        updateSubStep(run, 'precheck', 'ycf', { status: 'pass', durationMs: Date.now() - tYcf, detail: `getYcfInfo HTTP ${ycf.status}` });
-      } catch {
-        updateSubStep(run, 'precheck', 'ycf', { status: 'pass', durationMs: Date.now() - tYcf, detail: '前置核验已跳过告警' });
-      }
-
-      updateSubStep(run, 'precheck', 'reset', { status: 'running' });
-      if (run.env === 'production') {
-        updateSubStep(run, 'precheck', 'reset', { status: 'skip', durationMs: 0, detail: '生产环境禁止撤件' });
-      } else if (config.autoResetInTest) {
-        const resetRes = await sso.request(ENDPOINTS.deleteBron, { method: 'GET' });
-        pushLog(run, 'info', `测试环境 deleteBron HTTP ${resetRes.status}`, 'precheck');
-        updateSubStep(run, 'precheck', 'reset', { status: 'pass', detail: `HTTP ${resetRes.status} 已清理在办数据` });
-      } else {
-        updateSubStep(run, 'precheck', 'reset', { status: 'skip', detail: '按配置跳过撤件' });
-      }
-      updateStage(run, 'precheck', { status: 'pass', durationMs: Date.now() - tPre, summary: '前置自检完成' });
-
-      if (run.mode === 'ui') {
-        // Stage 2: 父亲授权（先让浏览器切入父亲登录，再推进左侧状态）
+      // Stage 1: 父亲填报
+      if (enabled.has('father_auth')) {
+        currentStage = 'father_auth';
         const tAuth = Date.now();
-        updateStage(run, 'father_auth', { status: 'running', summary: '正在切换父亲账号登录…' });
-        if (pair.fatherUserId.trim()) {
-          updateSubStep(run, 'father_auth', 'father_login', { status: 'running', detail: `正在登录父亲账号 ${fatherClean}…` });
-          await session.loginWithUserId(origin, pair.fatherUserId.trim(), signal);
-          updateSubStep(run, 'father_auth', 'father_login', { status: 'pass', detail: `父亲 ${fatherClean} 已登录` });
+        updateStage(run, 'father_auth', { status: 'running', summary: `正在登录父亲账号 ${fatherClean}…` });
+        updateSubStep(run, 'father_auth', 'father_login', { status: 'running', detail: `正在登录父亲账号 ${fatherClean}…` });
 
-          updateSubStep(run, 'father_auth', 'father_confirm', { status: 'running', detail: '正在打开父亲授权页…' });
-          await runFatherAuthStateMachine({
-            session,
-            explainUrl,
-            pair,
-            signal,
-            onProgress: info => {
-              recordFrame(run, info, 'father_auth');
-              updateSubStep(run, 'father_auth', 'father_confirm', { detail: `${info.pageTitle}：${info.action}` });
-            },
-          });
-          updateSubStep(run, 'father_auth', 'father_confirm', { status: 'pass', durationMs: Date.now() - tAuth, detail: '父亲授权已确认' });
-        } else {
-          updateSubStep(run, 'father_auth', 'father_login', { status: 'skip', detail: '未填写父亲 userId，跳过 UI 授权页' });
-          updateSubStep(run, 'father_auth', 'father_confirm', { status: 'pass', detail: '沿用既有授权关系' });
+        const fatherTracker = {
+          visited: new Set<string>(['father_login']),
+          startedAt: new Map<string, number>([['father_login', Date.now()]]),
+          maxIdx: 0,
+        };
+
+        await session.loginWithUserId(origin, pair.fatherUserId.trim(), signal);
+        const loginFrame = await session.captureJpeg();
+        recordFrame(run, { pageId: 'explain', pageTitle: '父亲登录成功', action: `父亲 ${fatherClean} 已登录`, frame: loginFrame }, 'father_auth');
+
+        await runFatherAuthStateMachine({
+          session,
+          env: run.env,
+          explainUrl,
+          pair,
+          materialImagePath: config.materialImagePath,
+          signal,
+          onProgress: info => {
+            recordFrame(run, info, 'father_auth');
+            syncFatherStepFromPage(run, info.pageId, info.action, fatherTracker);
+          },
+          onLog: (level, msg) => pushLog(run, level, msg, 'father_auth'),
+        });
+
+        const now = Date.now();
+        const fatherStage = run.stages.find(s => s.key === 'father_auth');
+        if (fatherStage) {
+          for (const step of fatherStage.steps) {
+            if (step.status === 'running') {
+              step.status = 'pass';
+              const started = fatherTracker.startedAt.get(step.id);
+              if (started && step.durationMs == null) step.durationMs = now - started;
+            } else if (step.status === 'pending') {
+              step.status = 'skip';
+              step.detail = run.env === 'production' ? '生产环境保留既有授权，已跳过' : '本次流程未涉及，自动跳过';
+            }
+          }
         }
-        updateStage(run, 'father_auth', { status: 'pass', durationMs: Date.now() - tAuth, summary: '父亲授权阶段完成' });
+        updateStage(run, 'father_auth', { status: 'pass', durationMs: Date.now() - tAuth, summary: '父亲填报完成' });
+        await sleep(350, signal);
+      }
 
-        // Stage 3: 母亲全量 UI 填表（按真实 Tab 1~8 逐页 1:1 严格同步）
+      // Stage 2: 母亲填报
+      if (enabled.has('mother_submit')) {
+        currentStage = 'mother_submit';
         const tSub = Date.now();
-        updateStage(run, 'mother_submit', { status: 'running', summary: '正在切回母亲账号并进入填报页…' });
+        updateStage(run, 'mother_submit', { status: 'running', summary: `正在登录母亲账号 ${motherClean}…` });
         updateSubStep(run, 'mother_submit', 'mother_prep', { status: 'running', detail: `正在登录母亲账号 ${motherClean}…` });
+
+        const sso = await createSsoSession(run.env, pair.motherUserId, fetcher, signal, recordTrace, () => currentStage);
+        if (run.env === 'test' && config.autoResetInTest) {
+          const resetRes = await sso.request(ENDPOINTS.deleteBron, { method: 'GET' });
+          pushLog(run, 'info', `测试环境运行前静默撤件 deleteBron HTTP ${resetRes.status}`, 'mother_submit');
+        }
+
         await session.loginWithUserId(origin, pair.motherUserId, signal);
-
-        let saveHit = false;
-        const reqStartedAt = new Map<Request, number>();
-        const onApiReq = (req: Request) => {
-          if (isApiTrafficUrl(req.url(), req.resourceType())) {
-            reqStartedAt.set(req, Date.now());
-          }
-        };
-        const onApiResp = (resp: PwResponse) => {
-          const req = resp.request();
-          const url = resp.url();
-          if (!isApiTrafficUrl(url, req.resourceType())) return;
-          const status = resp.status();
-          const startedAt = reqStartedAt.get(req) ?? Date.now();
-          reqStartedAt.delete(req);
-          const elapsedMs = Date.now() - startedAt;
-          const shortPath = toShortApiPath(url);
-          recentApis.push({ url: url.slice(0, 180), status, at: Date.now() });
-          if (recentApis.length > 20) recentApis.shift();
-
-          if (url.includes('saveBornData') && status === 200) {
-            saveHit = true;
-            pushLog(run, 'info', '捕获到 saveBornData HTTP 200 响应', 'mother_submit');
-          }
-
-          const ct = resp.headers()['content-type'] || '';
-          const isTextLike = !ct || /(json|text|javascript|xml|html)/i.test(ct);
-          if (!isTextLike) {
-            pushLog(run, 'info', `[API] ${req.method()} ${shortPath} -> ${status} (${elapsedMs}ms, ${ct})`, 'mother_submit');
-            return;
-          }
-          void resp
-            .text()
-            .then(raw => {
-              const compact = raw.replace(/\s+/g, ' ').trim().slice(0, 360);
-              const lvl = status >= 400 ? 'warn' : 'info';
-              pushLog(run, lvl, `[API] ${req.method()} ${shortPath} -> ${status} (${elapsedMs}ms) ${compact ? `body=${compact}` : ''}`.trim(), 'mother_submit');
-            })
-            .catch(() => {
-              pushLog(run, 'info', `[API] ${req.method()} ${shortPath} -> ${status} (${elapsedMs}ms)`, 'mother_submit');
-            });
-        };
-        const onApiFail = (req: Request) => {
-          const startedAt = reqStartedAt.get(req);
-          if (startedAt === undefined) return;
-          reqStartedAt.delete(req);
-          const elapsedMs = Date.now() - startedAt;
-          pushLog(run, 'warn', `[API FAIL] ${req.method()} ${toShortApiPath(req.url())} (${elapsedMs}ms) ${req.failure()?.errorText || 'failed'}`, 'mother_submit');
-        };
-
-        session.page.on('request', onApiReq);
-        session.page.on('response', onApiResp);
-        session.page.on('requestfailed', onApiFail);
-
         const stepStartedAt = new Map<string, number>([['mother_prep', Date.now()]]);
         const visitedSteps = new Set<string>(['mother_prep']);
 
-        try {
-          await runMotherFormStateMachine({
-            session,
-            env: run.env,
-            explainUrl,
-            pair,
-            overrides,
-            signal,
-            isSaveHit: () => saveHit,
-            onProgress: info => {
-              recordFrame(run, info, 'mother_submit');
-              syncMotherStepFromPage(run, info.pageId, info.action, visitedSteps, stepStartedAt);
-            },
-            onLog: (level, msg) => pushLog(run, level, msg, 'mother_submit'),
-          });
-        } finally {
-          session.page.off('request', onApiReq);
-          session.page.off('response', onApiResp);
-          session.page.off('requestfailed', onApiFail);
-        }
+        await runMotherFormStateMachine({
+          session,
+          env: run.env,
+          explainUrl,
+          pair,
+          selectedMatters: run.selectedMatters,
+          materialImagePath: config.materialImagePath,
+          signal,
+          isSaveHit: () => saveHit,
+          onProgress: info => {
+            recordFrame(run, info, 'mother_submit');
+            syncMotherStepFromPage(run, info.pageId, info.action, visitedSteps, stepStartedAt);
+          },
+          onLog: (level, msg) => pushLog(run, level, msg, 'mother_submit'),
+        });
 
-        // 填表状态机结束后，回查新生办件编码
+        // 回查新生办件编码
         syncMotherStepFromPage(run, 'success', '正在回查办件编码…', visitedSteps, stepStartedAt);
         for (const path of [`${ENDPOINTS.pendingFatherSign}?pageNo=1&pageSize=10`, `${ENDPOINTS.myApplies}?pageNo=1&pageSize=10`]) {
           const listRes = await sso.request(path, { method: 'GET' });
@@ -1008,37 +982,38 @@ export function createBirthE2eRunner(options: {
         updateStage(run, 'mother_submit', { status: 'pass', durationMs: Date.now() - tSub, summary: run.applyNo ? `已生成办件 ${run.applyNo}` : '母亲填报提交成功' });
       }
 
-      // Stage 4: 父亲签章（状态机驱动）
-      const tSign = Date.now();
-      if (run.env === 'production') {
-        updateStage(run, 'father_sign', { status: 'skip', summary: '生产环境护栏跳过签章落库' });
-        updateSubStep(run, 'father_sign', 'prod_trim', { status: 'skip', detail: '已按 --trim 安全止步' });
-      } else if (!pair.fatherUserId.trim()) {
-        updateStage(run, 'father_sign', { status: 'skip', summary: '未填写父亲 userId，跳过签章' });
-      } else {
-        updateStage(run, 'father_sign', { status: 'running', summary: '正在执行父亲签章状态机…' });
-        updateSubStep(run, 'father_sign', 'sign_entry', { status: 'running' });
-        await session.loginWithUserId(origin, pair.fatherUserId.trim(), signal);
-        await runFatherSignStateMachine({
-          session,
-          explainUrl,
-          fatherName: pair.fatherName,
-          signal,
-          onProgress: info => {
-            recordFrame(run, info, 'father_sign');
-            updateSubStep(run, 'father_sign', 'sign_entry', { detail: `${info.pageTitle}：${info.action}` });
-          },
-          onLog: (level, msg) => pushLog(run, level, msg, 'father_sign'),
-        });
-        updateSubStep(run, 'father_sign', 'sign_entry', { status: 'pass', detail: '已进入待签列表并预览' });
-        updateSubStep(run, 'father_sign', 'sign_finish', { status: 'pass', durationMs: Date.now() - tSign, detail: '父亲签章闭环完成' });
-        updateStage(run, 'father_sign', { status: 'pass', durationMs: Date.now() - tSign, summary: '父亲签章阶段完成' });
+      // Stage 3: 父亲签章
+      if (enabled.has('father_sign')) {
+        currentStage = 'father_sign';
+        const tSign = Date.now();
+        if (run.env === 'production') {
+          updateStage(run, 'father_sign', { status: 'skip', summary: '生产环境护栏跳过签章落库' });
+          updateSubStep(run, 'father_sign', 'prod_trim', { status: 'skip', detail: '已按 --trim 安全止步' });
+        } else {
+          updateStage(run, 'father_sign', { status: 'running', summary: '正在执行父亲签章…' });
+          updateSubStep(run, 'father_sign', 'sign_entry', { status: 'running', detail: `正在登录父亲账号 ${fatherClean}…` });
+          await session.loginWithUserId(origin, pair.fatherUserId.trim(), signal);
+          await runFatherSignStateMachine({
+            session,
+            explainUrl,
+            fatherName: pair.fatherName,
+            signal,
+            onProgress: info => {
+              recordFrame(run, info, 'father_sign');
+              updateSubStep(run, 'father_sign', 'sign_entry', { detail: `${info.pageTitle}：${info.action}` });
+            },
+            onLog: (level, msg) => pushLog(run, level, msg, 'father_sign'),
+          });
+          updateSubStep(run, 'father_sign', 'sign_entry', { status: 'pass', detail: '已进入待签列表并预览' });
+          updateSubStep(run, 'father_sign', 'sign_finish', { status: 'pass', durationMs: Date.now() - tSign, detail: '父亲签章闭环完成' });
+          updateStage(run, 'father_sign', { status: 'pass', durationMs: Date.now() - tSign, summary: '父亲签章完成' });
+        }
       }
 
       run.diagnosis = {
-        title: `${run.mode === 'ui' ? '全流程模拟' : '仅父亲签章'}执行完成`,
-        detail: run.applyNo ? `已通过页面状态机完成执行，办件编码 ${run.applyNo}。` : '已通过页面状态机完成执行，可在右侧预览屏核对最终页面。',
-        suggestion: '可直接跳转「办件查询」「办件比对」或「模拟办结」继续验证。',
+        title: '全流程测试执行完成',
+        detail: run.applyNo ? `已完成所选模块验证，办件编码 ${run.applyNo}。` : '已完成所选模块验证，可在右侧预览屏核对最终页面。',
+        suggestion: '可直接查看「接口明细」核对完整出入参，或跳转「办件查询」「办件比对」「模拟办结」继续验证。',
         level: 'success',
       };
     } catch (err) {
@@ -1059,6 +1034,9 @@ export function createBirthE2eRunner(options: {
       }
       throw err;
     } finally {
+      session.page.off('request', onPageReq);
+      session.page.off('response', onPageResp);
+      session.page.off('requestfailed', onPageFail);
       if (stopScreencast) await stopScreencast();
       activeSession = null;
       closeFrameStream(run.id);
@@ -1126,10 +1104,10 @@ export function createBirthE2eRunner(options: {
       let userId = input.userId?.trim() || '';
       if (!userId && input.pairId) {
         const pair = options.store.getBirthE2ePair(input.pairId);
-        if (!pair) throw new AppError('NOT_FOUND', '未找到对应的测试账号对', 404);
+        if (!pair) throw new AppError('NOT_FOUND', '未找到对应的验证账号', 404);
         userId = pair.motherUserId;
       }
-      if (!userId) throw new AppError('VALIDATION_ERROR', '请先选择测试账号对或提供母亲 userId', 400);
+      if (!userId) throw new AppError('VALIDATION_ERROR', '请先选择验证账号或提供母亲 userId', 400);
 
       if (options.mode === 'sample') {
         return { env: input.env, userId, httpStatus: 200, ok: true, message: '样例模式：已模拟清理测试环境在办数据' };
@@ -1151,33 +1129,49 @@ export function createBirthE2eRunner(options: {
         throw new AppError('E2E_BUSY', '当前已有全流程测试正在执行，请等待完成或先终止当前任务', 409);
       }
       const pair = options.store.getBirthE2ePair(input.pairId);
-      if (!pair) throw new AppError('NOT_FOUND', '所选测试账号对不存在，请先创建或重新选择', 404);
+      if (!pair) throw new AppError('NOT_FOUND', '所选验证账号不存在，请先创建或重新选择', 404);
+
+      const enabledStages = normalizeBirthE2eEnabledStages(input.enabledStages);
+      const hasMotherSubmit = enabledStages.includes('mother_submit');
+      const selectedMatters = hasMotherSubmit
+        ? normalizeBirthE2eSelectedMatters(pair.motherHukou, input.selectedMatters)
+        : undefined;
+
+      if (options.mode === 'live') {
+        const missing = getMissingBirthE2eRequirements(pair, enabledStages, selectedMatters);
+        if (missing.length > 0) {
+          throw new AppError(
+            'MISSING_FILL_DATA',
+            `验证账号「${pair.name}」缺少必填项：${missing.join('、')}，请先补全后再启动`,
+            400,
+          );
+        }
+      }
 
       const config = options.store.getBirthE2eConfig();
-      const mergedOverrides: BirthE2eOverrides = {
-        ...config.overrides,
-        ...(input.overrides || {}),
-      };
       const headed = input.headed ?? config.headed;
       const pauseOnFail = input.pauseOnFail ?? config.pauseOnFail;
       const sendMail = input.sendMail ?? config.sendMail;
-      const allowProdSubmit = input.allowProdSubmit ?? config.allowProdSubmit;
 
       const run: BirthE2eRun = {
         id: randomUUID(),
         env: input.env,
-        mode: input.mode,
+        mode: 'ui',
         pairId: pair.id,
         pairName: pair.name,
         motherName: pair.motherName,
         motherUserId: pair.motherUserId,
         fatherName: pair.fatherName,
+        motherHukou: pair.motherHukou,
+        enabledStages,
+        selectedMatters,
         status: 'running',
         applyNo: '',
         gjbm: '',
         startedAt: Date.now(),
         failSummary: '',
-        stages: makeInitialStages(input.mode, input.env),
+        traceCount: 0,
+        stages: makeInitialStages(input.env, enabledStages, selectedMatters),
         logs: [],
       };
 
@@ -1189,11 +1183,9 @@ export function createBirthE2eRunner(options: {
       void (async () => {
         try {
           if (options.mode === 'sample') {
-            await runSampleFlow(run, pair, { ...config, overrides: mergedOverrides }, signal);
-          } else if (input.mode === 'fast') {
-            await runFastLiveFlow(run, pair, config, mergedOverrides, allowProdSubmit, signal);
+            await runSampleFlow(run, pair, signal);
           } else {
-            await runBuiltinChromeFlow(run, pair, config, mergedOverrides, { headed, pauseOnFail, sendMail }, signal);
+            await runBuiltinChromeFlow(run, pair, config, { headed, pauseOnFail, sendMail }, signal);
           }
           run.status = 'pass';
           run.finishedAt = Date.now();
@@ -1213,7 +1205,7 @@ export function createBirthE2eRunner(options: {
                 suggestion: '可直接重新发起测试。',
                 level: 'info',
               }
-            : diagnoseFailure(message, run.mode, run.env);
+            : diagnoseFailure(message, run.env);
           for (const st of run.stages) {
             if (st.status === 'running') {
               st.status = aborted ? 'skip' : 'fail';

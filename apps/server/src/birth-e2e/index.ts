@@ -16,11 +16,21 @@ export {
   type StateMachineProgress,
 } from './dom-helper.ts';
 export {
+  BIRTH_GUIDE_RULES,
+  buildFillPlan,
   cleanPersonName,
   formatDialogText,
   isApiTrafficUrl,
   isErrorDialogText,
+  isTraceableBusinessApiUrl,
+  pickRandomBabyGivenName,
+  resolveGuideAnswer,
+  splitRegionPath,
   toShortApiPath,
+  TRACE_API_PATH_PATTERNS,
+  type BirthGuideRule,
+  type FillMatcher,
+  type FillPlan,
 } from './rules.ts';
 export { buildHandwritingStrokes, clickSignPadSubmit, drawSignatureOnCanvas } from './widgets/sign-pad.ts';
 export { runFatherAuthStateMachine } from './pages/father-auth.ts';

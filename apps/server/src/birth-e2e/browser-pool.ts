@@ -100,6 +100,11 @@ export type BrowserRunSession = {
     settleMs?: number;
     noApiGraceMs?: number;
   }) => Promise<{ result: T; seenCount: number; elapsedMs: number }>;
+  waitForBusinessApisIdle: (options: {
+    signal: AbortSignal;
+    settleMs?: number;
+    maxWaitMs?: number;
+  }) => Promise<{ waitedMs: number; drainedCount: number }>;
   close: (opts?: { keepOpen?: boolean }) => Promise<void>;
 };
 
@@ -168,6 +173,23 @@ export async function acquireBrowserSession(options: {
   });
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
+
+  // 会话级在途业务接口追踪：捕获跨动作/级联链式触发的异步接口（如 jsLinkage -> area/query）
+  const sessionInFlight = new Set<Request>();
+  let sessionLastApiDoneAt = Date.now();
+  const onSessionReq = (req: Request) => {
+    if (isApiTrafficUrl(req.url(), req.resourceType())) {
+      sessionInFlight.add(req);
+    }
+  };
+  const onSessionDone = (req: Request) => {
+    if (sessionInFlight.delete(req)) {
+      sessionLastApiDoneAt = Date.now();
+    }
+  };
+  page.on('request', onSessionReq);
+  page.on('requestfinished', onSessionDone);
+  page.on('requestfailed', onSessionDone);
 
   const captureJpeg = async (): Promise<Buffer | null> => {
     try {
@@ -262,6 +284,28 @@ export async function acquireBrowserSession(options: {
     await navigateAndWait(ssoUrl, signal, 1400);
   };
 
+  const waitForBusinessApisIdle = async (opts: {
+    signal: AbortSignal;
+    settleMs?: number;
+    maxWaitMs?: number;
+  }): Promise<{ waitedMs: number; drainedCount: number }> => {
+    const { signal, settleMs = 450, maxWaitMs = 10_000 } = opts;
+    const startAt = Date.now();
+    let drainedCount = 0;
+    if (sessionInFlight.size === 0) {
+      return { waitedMs: 0, drainedCount: 0 };
+    }
+    const initialSize = sessionInFlight.size;
+    while (Date.now() - startAt < maxWaitMs) {
+      await sleepWithAbort(100, signal);
+      if (sessionInFlight.size === 0 && Date.now() - sessionLastApiDoneAt >= settleMs) {
+        drainedCount = initialSize;
+        break;
+      }
+    }
+    return { waitedMs: Date.now() - startAt, drainedCount };
+  };
+
   const runActionAndWaitForApis = async <T>(opts: {
     signal: AbortSignal;
     trigger: () => Promise<T>;
@@ -306,10 +350,11 @@ export async function acquireBrowserSession(options: {
       while (Date.now() - startAt < maxWaitMs) {
         await sleepWithAbort(100, signal);
         const now = Date.now();
-        if (seenCount > 0 && inFlight.size === 0 && lastFinishedAt > 0 && now - lastFinishedAt >= settleMs) {
+        const allSessionIdle = sessionInFlight.size === 0 && now - sessionLastApiDoneAt >= Math.min(settleMs, 350);
+        if (seenCount > 0 && inFlight.size === 0 && lastFinishedAt > 0 && now - lastFinishedAt >= settleMs && allSessionIdle) {
           break;
         }
-        if (seenCount === 0 && now - startAt >= noApiGraceMs) {
+        if (seenCount === 0 && now - startAt >= noApiGraceMs && allSessionIdle) {
           break;
         }
       }
@@ -332,8 +377,12 @@ export async function acquireBrowserSession(options: {
     navigateAndWait,
     loginWithUserId,
     runActionAndWaitForApis,
+    waitForBusinessApisIdle,
     async close(closeOpts?: { keepOpen?: boolean }) {
       if (closeOpts?.keepOpen) return;
+      page.off('request', onSessionReq);
+      page.off('requestfinished', onSessionDone);
+      page.off('requestfailed', onSessionDone);
       try {
         await cdp.detach();
       } catch {

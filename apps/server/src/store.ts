@@ -3,35 +3,44 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppError } from './errors.ts';
-import type { AiCompareLevel, BirthCompareCaseResult, BirthE2eConfig, BirthE2ePair, BirthE2ePairInput, BirthE2eRun, CertCode, CodeInput, CryptoHistoryItem, CryptoKeyInput, CryptoKeyItem, LoginAccount, LoginAccountInput, LoginEnv, LoginUrl, LoginUrlInput, QueryHistoryItem, QueryHistoryKind, WandaCreds, WandaEnvCreds, WandaKvItem, WandaPresetInput, WandaPresetItem } from '@zhiban/contracts';
+import { DEFAULT_BIRTH_E2E_FILL_DATA, inferMotherHukou, type AiCompareLevel, type BirthCompareCaseResult, type BirthE2eApiTrace, type BirthE2eConfig, type BirthE2eFillData, type BirthE2ePair, type BirthE2ePairInput, type BirthE2eRun, type CertCode, type CodeInput, type CryptoHistoryItem, type CryptoKeyInput, type CryptoKeyItem, type LoginAccount, type LoginAccountInput, type LoginEnv, type LoginUrl, type LoginUrlInput, type QueryHistoryItem, type QueryHistoryKind, type WandaCreds, type WandaEnvCreds, type WandaKvItem, type WandaPresetInput, type WandaPresetItem } from '@zhiban/contracts';
 
 export const DEFAULT_BIRTH_E2E_CONFIG: BirthE2eConfig = {
   engineDir: '',
-  recordingName: 'mother_apply_v1',
   headed: false,
   pauseOnFail: false,
   sendMail: false,
-  autoResetInTest: true,
+  autoResetInTest: false,
   allowProdSubmit: false,
+  materialImagePath: '',
   templatePath: '',
   templateJson: '',
-  overrides: {
-    babyName: '',
-    syfs: '',
-    bankName: '',
-    bankCardNo: '',
-    receiverName: '',
-    receiverPhone: '',
-    receiverAddress: '',
-    gjbmPrefix: '',
-  },
 };
+
+function parseFillData(raw?: string): BirthE2eFillData {
+  if (!raw) return structuredClone(DEFAULT_BIRTH_E2E_FILL_DATA);
+  try {
+    const parsed = JSON.parse(raw) as Partial<BirthE2eFillData>;
+    return {
+      ...DEFAULT_BIRTH_E2E_FILL_DATA,
+      ...parsed,
+      customFields: Array.isArray(parsed.customFields)
+        ? parsed.customFields
+            .filter(item => item && typeof item === 'object')
+            .map(item => ({ label: String(item.label ?? '').trim(), value: String(item.value ?? '').trim() }))
+            .filter(item => item.label || item.value)
+        : [],
+    };
+  } catch {
+    return structuredClone(DEFAULT_BIRTH_E2E_FILL_DATA);
+  }
+}
 
 export function createStore(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
-  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS wanda_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, custom_url TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT 'POST', appid TEXT NOT NULL DEFAULT '', apiname TEXT NOT NULL DEFAULT '', appkey TEXT NOT NULL DEFAULT '', body_type TEXT NOT NULL DEFAULT 'json', body_json TEXT NOT NULL DEFAULT '', query_params TEXT NOT NULL DEFAULT '[]', form_params TEXT NOT NULL DEFAULT '[]', headers TEXT NOT NULL DEFAULT '[]', env_creds TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_e2e_pairs (id TEXT PRIMARY KEY, name TEXT NOT NULL, region_tag TEXT NOT NULL DEFAULT '', mother_name TEXT NOT NULL, mother_user_id TEXT NOT NULL, mother_id_card TEXT NOT NULL DEFAULT '', mother_phone TEXT NOT NULL DEFAULT '', father_name TEXT NOT NULL, father_user_id TEXT NOT NULL DEFAULT '', father_id_card TEXT NOT NULL DEFAULT '', father_phone TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_e2e_runs (id TEXT PRIMARY KEY, env TEXT NOT NULL, mode TEXT NOT NULL, pair_id TEXT NOT NULL, status TEXT NOT NULL, apply_no TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, finished_at INTEGER, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; CREATE TABLE IF NOT EXISTS cert_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE); CREATE TABLE IF NOT EXISTS login_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, user_id TEXT NOT NULL UNIQUE, user_type TEXT NOT NULL); CREATE TABLE IF NOT EXISTS login_urls (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, user_type TEXT NOT NULL DEFAULT 'both', url TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL); CREATE TABLE IF NOT EXISTS crypto_history (id TEXT PRIMARY KEY, action TEXT NOT NULL, algorithm TEXT NOT NULL, mode TEXT NOT NULL, encoding TEXT NOT NULL, input_text TEXT NOT NULL, output_text TEXT NOT NULL, key_value TEXT NOT NULL, iv TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_case_cache (cache_key TEXT PRIMARY KEY, env TEXT NOT NULL, apply_no TEXT NOT NULL, user_id TEXT NOT NULL, target_origin TEXT NOT NULL, payload TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS query_history (id TEXT PRIMARY KEY, kind TEXT NOT NULL, dedupe_key TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, params TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS ai_diff_cache (scope_key TEXT NOT NULL, field_key TEXT NOT NULL, shape_pair TEXT NOT NULL, skill_hash TEXT NOT NULL, model_id TEXT NOT NULL, level TEXT NOT NULL, reason TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, field_key, shape_pair, skill_hash, model_id)); CREATE TABLE IF NOT EXISTS wanda_presets (id TEXT PRIMARY KEY, name TEXT NOT NULL, env TEXT NOT NULL, custom_url TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT 'POST', appid TEXT NOT NULL DEFAULT '', apiname TEXT NOT NULL DEFAULT '', appkey TEXT NOT NULL DEFAULT '', body_type TEXT NOT NULL DEFAULT 'json', body_json TEXT NOT NULL DEFAULT '', query_params TEXT NOT NULL DEFAULT '[]', form_params TEXT NOT NULL DEFAULT '[]', headers TEXT NOT NULL DEFAULT '[]', env_creds TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_e2e_pairs (id TEXT PRIMARY KEY, name TEXT NOT NULL, region_tag TEXT NOT NULL DEFAULT '', mother_name TEXT NOT NULL, mother_user_id TEXT NOT NULL, mother_id_card TEXT NOT NULL DEFAULT '', mother_phone TEXT NOT NULL DEFAULT '', father_name TEXT NOT NULL, father_user_id TEXT NOT NULL DEFAULT '', father_id_card TEXT NOT NULL DEFAULT '', father_phone TEXT NOT NULL DEFAULT '', fill_data_json TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS birth_e2e_runs (id TEXT PRIMARY KEY, env TEXT NOT NULL, mode TEXT NOT NULL, pair_id TEXT NOT NULL, status TEXT NOT NULL, apply_no TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, finished_at INTEGER, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS birth_e2e_api_traces (id TEXT PRIMARY KEY, run_id TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL, stage TEXT NOT NULL DEFAULT 'other', method TEXT NOT NULL, url TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER NOT NULL, req_headers TEXT NOT NULL DEFAULT '{}', req_body TEXT NOT NULL DEFAULT '', res_headers TEXT NOT NULL DEFAULT '{}', res_body TEXT NOT NULL DEFAULT '', error_text TEXT NOT NULL DEFAULT '', is_save_born_data INTEGER NOT NULL DEFAULT 0, FOREIGN KEY (run_id) REFERENCES birth_e2e_runs(id) ON DELETE CASCADE); CREATE INDEX IF NOT EXISTS idx_birth_e2e_traces_run_seq ON birth_e2e_api_traces(run_id, seq); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   if (!db.prepare("SELECT value FROM meta WHERE key='codes_seeded'").get()) {
     db.exec('BEGIN');
     try {
@@ -49,6 +58,13 @@ export function createStore(path: string) {
   const wandaCols = db.prepare('PRAGMA table_info(wanda_presets)').all() as Array<{ name: string }>;
   if (!wandaCols.some(col => col.name === 'env_creds')) {
     db.exec("ALTER TABLE wanda_presets ADD COLUMN env_creds TEXT NOT NULL DEFAULT ''");
+  }
+  const pairCols = db.prepare('PRAGMA table_info(birth_e2e_pairs)').all() as Array<{ name: string }>;
+  if (!pairCols.some(col => col.name === 'fill_data_json')) {
+    db.exec("ALTER TABLE birth_e2e_pairs ADD COLUMN fill_data_json TEXT NOT NULL DEFAULT '{}'");
+  }
+  if (!pairCols.some(col => col.name === 'mother_hukou')) {
+    db.exec("ALTER TABLE birth_e2e_pairs ADD COLUMN mother_hukou TEXT NOT NULL DEFAULT ''");
   }
   const listLoginUrls = () => db.prepare('SELECT id,name,env,user_type AS userType,url FROM login_urls ORDER BY rowid').all() as LoginUrl[];
   return {
@@ -337,28 +353,42 @@ export function createStore(path: string) {
       }
     },
     listBirthE2ePairs(): BirthE2ePair[] {
-      return db
+      const rows = db
         .prepare(
-          'SELECT id, name, region_tag AS regionTag, mother_name AS motherName, mother_user_id AS motherUserId, mother_id_card AS motherIdCard, mother_phone AS motherPhone, father_name AS fatherName, father_user_id AS fatherUserId, father_id_card AS fatherIdCard, father_phone AS fatherPhone, updated_at AS updatedAt FROM birth_e2e_pairs ORDER BY updated_at DESC, rowid DESC',
+          'SELECT id, name, region_tag AS regionTag, mother_hukou AS motherHukou, mother_name AS motherName, mother_user_id AS motherUserId, mother_id_card AS motherIdCard, mother_phone AS motherPhone, father_name AS fatherName, father_user_id AS fatherUserId, father_id_card AS fatherIdCard, father_phone AS fatherPhone, fill_data_json AS fillDataJson, updated_at AS updatedAt FROM birth_e2e_pairs ORDER BY updated_at DESC, rowid DESC',
         )
-        .all() as BirthE2ePair[];
+        .all() as Array<Omit<BirthE2ePair, 'fillData' | 'motherHukou'> & { motherHukou?: string; fillDataJson?: string }>;
+      return rows.map(({ fillDataJson, motherHukou, ...rest }) => ({
+        ...rest,
+        motherHukou: inferMotherHukou(rest.regionTag, motherHukou),
+        fillData: parseFillData(fillDataJson),
+      }));
     },
     getBirthE2ePair(id: string): BirthE2ePair | null {
       const row = db
         .prepare(
-          'SELECT id, name, region_tag AS regionTag, mother_name AS motherName, mother_user_id AS motherUserId, mother_id_card AS motherIdCard, mother_phone AS motherPhone, father_name AS fatherName, father_user_id AS fatherUserId, father_id_card AS fatherIdCard, father_phone AS fatherPhone, updated_at AS updatedAt FROM birth_e2e_pairs WHERE id=?',
+          'SELECT id, name, region_tag AS regionTag, mother_hukou AS motherHukou, mother_name AS motherName, mother_user_id AS motherUserId, mother_id_card AS motherIdCard, mother_phone AS motherPhone, father_name AS fatherName, father_user_id AS fatherUserId, father_id_card AS fatherIdCard, father_phone AS fatherPhone, fill_data_json AS fillDataJson, updated_at AS updatedAt FROM birth_e2e_pairs WHERE id=?',
         )
-        .get(id) as BirthE2ePair | undefined;
-      return row ?? null;
+        .get(id) as (Omit<BirthE2ePair, 'fillData' | 'motherHukou'> & { motherHukou?: string; fillDataJson?: string }) | undefined;
+      if (!row) return null;
+      const { fillDataJson, motherHukou, ...rest } = row;
+      return {
+        ...rest,
+        motherHukou: inferMotherHukou(rest.regionTag, motherHukou),
+        fillData: parseFillData(fillDataJson),
+      };
     },
     saveBirthE2ePair(input: BirthE2ePairInput, id: string = randomUUID()): BirthE2ePair {
       const updatedAt = Date.now();
+      const motherHukou = inferMotherHukou(input.regionTag, input.motherHukou);
+      const fillData = parseFillData(JSON.stringify(input.fillData || DEFAULT_BIRTH_E2E_FILL_DATA));
       db.prepare(
-        'INSERT INTO birth_e2e_pairs (id, name, region_tag, mother_name, mother_user_id, mother_id_card, mother_phone, father_name, father_user_id, father_id_card, father_phone, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, region_tag=excluded.region_tag, mother_name=excluded.mother_name, mother_user_id=excluded.mother_user_id, mother_id_card=excluded.mother_id_card, mother_phone=excluded.mother_phone, father_name=excluded.father_name, father_user_id=excluded.father_user_id, father_id_card=excluded.father_id_card, father_phone=excluded.father_phone, updated_at=excluded.updated_at',
+        'INSERT INTO birth_e2e_pairs (id, name, region_tag, mother_hukou, mother_name, mother_user_id, mother_id_card, mother_phone, father_name, father_user_id, father_id_card, father_phone, fill_data_json, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, region_tag=excluded.region_tag, mother_hukou=excluded.mother_hukou, mother_name=excluded.mother_name, mother_user_id=excluded.mother_user_id, mother_id_card=excluded.mother_id_card, mother_phone=excluded.mother_phone, father_name=excluded.father_name, father_user_id=excluded.father_user_id, father_id_card=excluded.father_id_card, father_phone=excluded.father_phone, fill_data_json=excluded.fill_data_json, updated_at=excluded.updated_at',
       ).run(
         id,
         input.name,
         input.regionTag,
+        motherHukou,
         input.motherName,
         input.motherUserId,
         input.motherIdCard,
@@ -367,13 +397,14 @@ export function createStore(path: string) {
         input.fatherUserId,
         input.fatherIdCard,
         input.fatherPhone,
+        JSON.stringify(fillData),
         updatedAt,
       );
-      return { ...input, id, updatedAt };
+      return { ...input, motherHukou, fillData, id, updatedAt };
     },
     removeBirthE2ePair(id: string) {
       if (!db.prepare('DELETE FROM birth_e2e_pairs WHERE id=?').run(id).changes) {
-        throw new AppError('NOT_FOUND', '该测试账号对已被删除', 404);
+        throw new AppError('NOT_FOUND', '该验证账号已被删除', 404);
       }
     },
     getBirthE2eConfig(): BirthE2eConfig {
@@ -382,12 +413,17 @@ export function createStore(path: string) {
       try {
         const parsed = JSON.parse(row.value) as Partial<BirthE2eConfig>;
         return {
-          ...DEFAULT_BIRTH_E2E_CONFIG,
-          ...parsed,
-          overrides: {
-            ...DEFAULT_BIRTH_E2E_CONFIG.overrides,
-            ...(parsed.overrides || {}),
-          },
+          engineDir: String(parsed.engineDir ?? ''),
+          headed: Boolean(parsed.headed),
+          pauseOnFail: Boolean(parsed.pauseOnFail),
+          sendMail: Boolean(parsed.sendMail),
+          autoResetInTest: parsed.autoResetInTest ?? false,
+          allowProdSubmit: Boolean(parsed.allowProdSubmit),
+          materialImagePath: String(parsed.materialImagePath ?? ''),
+          templatePath: String(parsed.templatePath ?? ''),
+          templateJson: String(parsed.templateJson ?? ''),
+          ...(parsed.templateUpdatedAt ? { templateUpdatedAt: Number(parsed.templateUpdatedAt) } : {}),
+          ...(parsed.templateSourceApplyNo ? { templateSourceApplyNo: String(parsed.templateSourceApplyNo) } : {}),
         };
       } catch {
         return structuredClone(DEFAULT_BIRTH_E2E_CONFIG);
@@ -395,24 +431,31 @@ export function createStore(path: string) {
     },
     saveBirthE2eConfig(config: BirthE2eConfig): BirthE2eConfig {
       const merged: BirthE2eConfig = {
-        ...DEFAULT_BIRTH_E2E_CONFIG,
-        ...config,
-        overrides: {
-          ...DEFAULT_BIRTH_E2E_CONFIG.overrides,
-          ...(config.overrides || {}),
-        },
+        engineDir: String(config.engineDir ?? ''),
+        headed: Boolean(config.headed),
+        pauseOnFail: Boolean(config.pauseOnFail),
+        sendMail: Boolean(config.sendMail),
+        autoResetInTest: config.autoResetInTest ?? false,
+        allowProdSubmit: Boolean(config.allowProdSubmit),
+        materialImagePath: String(config.materialImagePath ?? ''),
+        templatePath: String(config.templatePath ?? ''),
+        templateJson: String(config.templateJson ?? ''),
+        ...(config.templateUpdatedAt ? { templateUpdatedAt: Number(config.templateUpdatedAt) } : {}),
+        ...(config.templateSourceApplyNo ? { templateSourceApplyNo: String(config.templateSourceApplyNo) } : {}),
       };
       db.prepare("INSERT INTO meta (key,value) VALUES ('birth_e2e_config',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(merged));
       return merged;
     },
-    listBirthE2eRuns(limit = 50): BirthE2eRun[] {
+    listBirthE2eRuns(limit = 20): BirthE2eRun[] {
       const rows = db
-        .prepare('SELECT id, payload FROM birth_e2e_runs ORDER BY started_at DESC, rowid DESC LIMIT ?')
-        .all(limit) as Array<{ id: string; payload: string }>;
+        .prepare('SELECT r.id, r.payload, (SELECT COUNT(1) FROM birth_e2e_api_traces t WHERE t.run_id = r.id) AS traceCount FROM birth_e2e_runs r ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?')
+        .all(limit) as Array<{ id: string; payload: string; traceCount: number }>;
       const items: BirthE2eRun[] = [];
       for (const row of rows) {
         try {
-          items.push(JSON.parse(row.payload) as BirthE2eRun);
+          const parsed = JSON.parse(row.payload) as BirthE2eRun;
+          parsed.traceCount = row.traceCount;
+          items.push(parsed);
         } catch {
           db.prepare('DELETE FROM birth_e2e_runs WHERE id=?').run(row.id);
         }
@@ -420,10 +463,14 @@ export function createStore(path: string) {
       return items;
     },
     getBirthE2eRun(id: string): BirthE2eRun | null {
-      const row = db.prepare('SELECT payload FROM birth_e2e_runs WHERE id=?').get(id) as { payload: string } | undefined;
+      const row = db
+        .prepare('SELECT r.payload, (SELECT COUNT(1) FROM birth_e2e_api_traces t WHERE t.run_id = r.id) AS traceCount FROM birth_e2e_runs r WHERE r.id=?')
+        .get(id) as { payload: string; traceCount: number } | undefined;
       if (!row) return null;
       try {
-        return JSON.parse(row.payload) as BirthE2eRun;
+        const parsed = JSON.parse(row.payload) as BirthE2eRun;
+        parsed.traceCount = row.traceCount;
+        return parsed;
       } catch {
         db.prepare('DELETE FROM birth_e2e_runs WHERE id=?').run(id);
         return null;
@@ -433,13 +480,114 @@ export function createStore(path: string) {
       db.prepare(
         'INSERT INTO birth_e2e_runs (id, env, mode, pair_id, status, apply_no, started_at, finished_at, payload) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, apply_no=excluded.apply_no, finished_at=excluded.finished_at, payload=excluded.payload',
       ).run(run.id, run.env, run.mode, run.pairId, run.status, run.applyNo || '', run.startedAt, run.finishedAt ?? null, JSON.stringify(run));
-      db.prepare('DELETE FROM birth_e2e_runs WHERE id NOT IN (SELECT id FROM birth_e2e_runs ORDER BY started_at DESC, rowid DESC LIMIT 50)').run();
+      db.prepare('DELETE FROM birth_e2e_runs WHERE id NOT IN (SELECT id FROM birth_e2e_runs ORDER BY started_at DESC, rowid DESC LIMIT 20)').run();
       return run;
     },
     removeBirthE2eRun(id: string) {
       if (!db.prepare('DELETE FROM birth_e2e_runs WHERE id=?').run(id).changes) {
         throw new AppError('NOT_FOUND', '该测试记录已被删除', 404);
       }
+    },
+    addBirthE2eTrace(trace: BirthE2eApiTrace): BirthE2eApiTrace {
+      db.prepare(
+        'INSERT INTO birth_e2e_api_traces (id, run_id, seq, ts, stage, method, url, path, status, ok, duration_ms, req_headers, req_body, res_headers, res_body, error_text, is_save_born_data) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      ).run(
+        trace.id,
+        trace.runId,
+        trace.seq,
+        trace.ts,
+        trace.stage,
+        trace.method,
+        trace.url,
+        trace.path,
+        trace.status,
+        trace.ok ? 1 : 0,
+        trace.durationMs,
+        JSON.stringify(trace.reqHeaders || {}),
+        trace.reqBody ?? '',
+        JSON.stringify(trace.resHeaders || {}),
+        trace.resBody ?? '',
+        trace.errorText ?? '',
+        trace.isSaveBornData ? 1 : 0,
+      );
+      return trace;
+    },
+    listBirthE2eTraces(runId: string): BirthE2eApiTrace[] {
+      const rows = db
+        .prepare(
+          'SELECT id, run_id AS runId, seq, ts, stage, method, url, path, status, ok, duration_ms AS durationMs, req_headers AS reqHeaders, req_body AS reqBody, res_headers AS resHeaders, res_body AS resBody, error_text AS errorText, is_save_born_data AS isSaveBornData FROM birth_e2e_api_traces WHERE run_id=? ORDER BY seq ASC, ts ASC',
+        )
+        .all(runId) as Array<{
+          id: string; runId: string; seq: number; ts: number; stage: BirthE2eApiTrace['stage'];
+          method: string; url: string; path: string; status: number; ok: number; durationMs: number;
+          reqHeaders: string; reqBody: string; resHeaders: string; resBody: string; errorText: string; isSaveBornData: number;
+        }>;
+      const parseObj = (raw: string): Record<string, string> => {
+        try {
+          const p = JSON.parse(raw);
+          return p && typeof p === 'object' ? (p as Record<string, string>) : {};
+        } catch {
+          return {};
+        }
+      };
+      return rows.map(r => ({
+        id: r.id,
+        runId: r.runId,
+        seq: r.seq,
+        ts: r.ts,
+        stage: r.stage,
+        method: r.method,
+        url: r.url,
+        path: r.path,
+        status: r.status,
+        ok: Boolean(r.ok),
+        durationMs: r.durationMs,
+        reqHeaders: parseObj(r.reqHeaders),
+        reqBody: r.reqBody,
+        resHeaders: parseObj(r.resHeaders),
+        resBody: r.resBody,
+        ...(r.errorText ? { errorText: r.errorText } : {}),
+        isSaveBornData: Boolean(r.isSaveBornData),
+      }));
+    },
+    getBirthE2eTrace(traceId: string): BirthE2eApiTrace | null {
+      const r = db
+        .prepare(
+          'SELECT id, run_id AS runId, seq, ts, stage, method, url, path, status, ok, duration_ms AS durationMs, req_headers AS reqHeaders, req_body AS reqBody, res_headers AS resHeaders, res_body AS resBody, error_text AS errorText, is_save_born_data AS isSaveBornData FROM birth_e2e_api_traces WHERE id=?',
+        )
+        .get(traceId) as {
+          id: string; runId: string; seq: number; ts: number; stage: BirthE2eApiTrace['stage'];
+          method: string; url: string; path: string; status: number; ok: number; durationMs: number;
+          reqHeaders: string; reqBody: string; resHeaders: string; resBody: string; errorText: string; isSaveBornData: number;
+        } | undefined;
+      if (!r) return null;
+      const parseObj = (raw: string): Record<string, string> => {
+        try {
+          const p = JSON.parse(raw);
+          return p && typeof p === 'object' ? (p as Record<string, string>) : {};
+        } catch {
+          return {};
+        }
+      };
+      return {
+        id: r.id,
+        runId: r.runId,
+        seq: r.seq,
+        ts: r.ts,
+        stage: r.stage,
+        method: r.method,
+        url: r.url,
+        path: r.path,
+        status: r.status,
+        ok: Boolean(r.ok),
+        durationMs: r.durationMs,
+        reqHeaders: parseObj(r.reqHeaders),
+        reqBody: r.reqBody,
+        resHeaders: parseObj(r.resHeaders),
+        resBody: r.resBody,
+        ...(r.errorText ? { errorText: r.errorText } : {}),
+        isSaveBornData: Boolean(r.isSaveBornData),
+      };
     },
     close() { db.close(); },
   };

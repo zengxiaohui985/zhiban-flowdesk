@@ -254,7 +254,27 @@ export async function detectPageState(page: Page): Promise<DetectedPageState> {
         pageId = 'continue-overlay';
         pageTitle = '选择婴儿 / 继续办理';
       } else if (/birth-onething\/birth-form/i.test(url)) {
-        if (hasCanvas) {
+        if (url.includes('gender=father')) {
+          const visibleBtnTexts = Array.from(document.querySelectorAll('button, [role="button"], .van-button'))
+            .filter(isVis)
+            .map(b => (b.innerText || '').replace(/\s+/g, '').trim());
+          const hasRevokeBtn = visibleBtnTexts.some(t => t === '撤回' || t === '重新填写');
+          const hasNextBtn = visibleBtnTexts.some(t => t === '下一步');
+          const hasSubmitBtn = visibleBtnTexts.some(t => t === '提交' || t === '确认提交');
+          if (hasRevokeBtn) {
+            pageId = 'father-auth-view';
+            pageTitle = '父亲授权记录';
+          } else if (/父亲户口簿|父亲身份证|父亲结婚证/.test(text) && hasNextBtn) {
+            pageId = 'father-auth-material';
+            pageTitle = '父亲材料上传';
+          } else if (hasSubmitBtn || /请确认并填写新生儿父亲信息|父亲户籍地址|父亲民族/.test(text)) {
+            pageId = 'father-auth-form';
+            pageTitle = '父亲信息填报';
+          } else {
+            pageId = 'father-auth-material';
+            pageTitle = '父亲授权表单';
+          }
+        } else if (hasCanvas) {
           pageId = 'sign-pad';
           pageTitle = '母亲电子签章';
         } else {
