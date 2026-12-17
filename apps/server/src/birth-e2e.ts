@@ -1252,6 +1252,11 @@ export function createBirthE2eRunner(options: {
       }
       const runId = activeRun.id;
       activeAbort?.abort();
+      if (activeSession) {
+        const s = activeSession;
+        activeSession = null;
+        void s.close().catch(() => {});
+      }
       return { stopped: true, runId };
     },
   };

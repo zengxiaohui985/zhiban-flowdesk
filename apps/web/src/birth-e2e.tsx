@@ -230,9 +230,29 @@ export function BirthE2ePage({
       }
     };
 
+    let fallbackTimer: number | null = null;
+    const stopFallback = () => {
+      if (fallbackTimer !== null) {
+        window.clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+    const fetchLatestOnce = async () => {
+      try {
+        const latest = await api<BirthE2eRun>(`/birth-e2e/runs/${targetId}`);
+        applyRunUpdate(latest);
+        if (latest.status !== 'running') {
+          stopFallback();
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+
     const es = new EventSource(`/api/birth-e2e/runs/${targetId}/events`);
     eventSourceRef.current = es;
     es.addEventListener('run', ev => {
+      stopFallback();
       try {
         const latest = JSON.parse((ev as MessageEvent).data) as BirthE2eRun;
         applyRunUpdate(latest);
@@ -248,9 +268,14 @@ export function BirthE2ePage({
       if (es.readyState === EventSource.CLOSED && eventSourceRef.current === es) {
         eventSourceRef.current = null;
       }
+      if (fallbackTimer === null) {
+        void fetchLatestOnce();
+        fallbackTimer = window.setInterval(() => void fetchLatestOnce(), 800);
+      }
     };
 
     return () => {
+      stopFallback();
       es.close();
       if (eventSourceRef.current === es) eventSourceRef.current = null;
     };
