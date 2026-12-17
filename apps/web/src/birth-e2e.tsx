@@ -163,7 +163,7 @@ export function BirthE2ePage({
 
   const [configForm] = Form.useForm<BirthE2eConfig>();
   const [pairForm] = Form.useForm<BirthE2ePairInput>();
-  const pollTimer = useRef<number | null>(null);
+  const eventSourceRef = useRef<EventSource | null>(null);
   const autoJumpToFinishRef = useRef<string | null>(null);
 
   async function loadBootstrap() {
@@ -197,50 +197,62 @@ export function BirthE2ePage({
   useEffect(() => {
     void loadBootstrap();
     return () => {
-      if (pollTimer.current) window.clearInterval(pollTimer.current);
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
     };
   }, []);
 
-  // Poll active/inspected run while running
+  // Subscribe to active/inspected run updates over SSE (replaces 400ms polling)
   useEffect(() => {
-    if (pollTimer.current) {
-      window.clearInterval(pollTimer.current);
-      pollTimer.current = null;
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
     }
     const targetId = activeRunId || (inspectedRun?.status === 'running' ? inspectedRun.id : null);
     if (!targetId) return;
 
-    const tick = async () => {
-      try {
-        const latest = await api<BirthE2eRun>(`/birth-e2e/runs/${targetId}`);
-        setRuns(old => {
-          const exists = old.some(r => r.id === latest.id);
-          return exists ? old.map(r => (r.id === latest.id ? latest : r)) : [latest, ...old];
-        });
-        if (inspectedRunId === latest.id) {
+    const applyRunUpdate = (latest: BirthE2eRun) => {
+      setRuns(old => {
+        const exists = old.some(r => r.id === latest.id);
+        return exists ? old.map(r => (r.id === latest.id ? latest : r)) : [latest, ...old];
+      });
+      if (inspectedRunId === latest.id) {
+        setInspectedRun(latest);
+      }
+      if (latest.status !== 'running') {
+        setActiveRunId(null);
+        if (autoJumpToFinishRef.current === latest.id) {
+          autoJumpToFinishRef.current = null;
+          setInspectedRunId(latest.id);
           setInspectedRun(latest);
+          setView('finish');
         }
-        if (latest.status !== 'running') {
-          setActiveRunId(null);
-          if (autoJumpToFinishRef.current === latest.id) {
-            autoJumpToFinishRef.current = null;
-            setInspectedRunId(latest.id);
-            setInspectedRun(latest);
-            setView('finish');
-          }
-        }
-      } catch {
-        // ignore transient poll errors
       }
     };
 
-    void tick();
-    pollTimer.current = window.setInterval(() => void tick(), 400);
-    return () => {
-      if (pollTimer.current) {
-        window.clearInterval(pollTimer.current);
-        pollTimer.current = null;
+    const es = new EventSource(`/api/birth-e2e/runs/${targetId}/events`);
+    eventSourceRef.current = es;
+    es.addEventListener('run', ev => {
+      try {
+        const latest = JSON.parse((ev as MessageEvent).data) as BirthE2eRun;
+        applyRunUpdate(latest);
+        if (latest.status !== 'running') {
+          es.close();
+          if (eventSourceRef.current === es) eventSourceRef.current = null;
+        }
+      } catch {
+        // ignore malformed SSE payload
       }
+    });
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED && eventSourceRef.current === es) {
+        eventSourceRef.current = null;
+      }
+    };
+
+    return () => {
+      es.close();
+      if (eventSourceRef.current === es) eventSourceRef.current = null;
     };
   }, [activeRunId, inspectedRunId, inspectedRun?.status]);
 

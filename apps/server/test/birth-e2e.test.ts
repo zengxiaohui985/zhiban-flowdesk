@@ -4,6 +4,7 @@ import { createStore } from '../src/store.ts';
 import { createService } from '../src/service.ts';
 import { createApp } from '../src/app.ts';
 import { buildSaveBornPayload } from '../src/birth-e2e.ts';
+import { buildHandwritingStrokes } from '../src/birth-e2e/index.ts';
 import type { BirthE2ePair } from '@zhiban/contracts';
 
 describe('birth-e2e', () => {
@@ -178,5 +179,60 @@ describe('birth-e2e', () => {
     assert.equal(pj.fieldList.find(f => f.id === 'syyxzm^gjbm')?.value, '');
     assert.equal(pj.commonField[0].value, '310115199601019999');
     assert.ok(replacedCount >= 4);
+  });
+
+  it('generates multi-stroke rotated & horizontal handwriting trajectories with fallback', () => {
+    const portraitPad = { x: 40, y: 120, w: 300, h: 560 };
+    const zhumin = buildHandwritingStrokes('朱敏（个人）', portraitPad);
+    // 朱(6) + 敏(11) = 17 strokes
+    assert.ok(zhumin.length >= 15, `expected >= 15 strokes for 朱敏, got ${zhumin.length}`);
+    for (const stroke of zhumin) {
+      assert.ok(stroke.length >= 2);
+      for (const pt of stroke) {
+        assert.ok(pt.x >= 2 && pt.x <= 400);
+        assert.ok(pt.y >= 2 && pt.y <= 842);
+      }
+    }
+
+    const landscapePad = { x: 20, y: 200, w: 360, h: 200 };
+    const yuhao = buildHandwritingStrokes('余昊', landscapePad);
+    assert.ok(yuhao.length >= 12, `expected >= 12 strokes for 余昊, got ${yuhao.length}`);
+
+    const fallback = buildHandwritingStrokes('', portraitPad);
+    assert.equal(fallback.length, 1);
+    assert.ok(fallback[0].length >= 4);
+  });
+
+  it('streams run progress over SSE and closes cleanly when finished', async () => {
+    const store = createStore(':memory:');
+    stores.push(store);
+    const service = createService('sample');
+    const app = createApp({ mode: 'sample', store, service, birthE2eStepDelayMs: 5 });
+
+    const pairRes = await req(app, '/api/birth-e2e/pairs', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'SSE测试对',
+        motherName: '朱敏',
+        motherUserId: 'uid-m-sse',
+        fatherName: '余昊',
+        fatherIdCard: '310101199001011234',
+        fatherPhone: '13811112222',
+      }),
+    });
+    const pair = ((await pairRes.json()) as { ok: true; data: BirthE2ePair }).data;
+
+    const startRes = await req(app, '/api/birth-e2e/start', {
+      method: 'POST',
+      body: JSON.stringify({ env: 'test', mode: 'fast', pairId: pair.id }),
+    });
+    const started = ((await startRes.json()) as { ok: true; data: { id: string } }).data;
+
+    const sseRes = await req(app, `/api/birth-e2e/runs/${started.id}/events`);
+    assert.equal(sseRes.status, 200);
+    assert.match(sseRes.headers.get('content-type') || '', /text\/event-stream/);
+    const bodyText = await sseRes.text();
+    assert.ok(bodyText.includes('event: run'));
+    assert.ok(bodyText.includes('"status":"pass"'));
   });
 });

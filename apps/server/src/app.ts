@@ -246,6 +246,65 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
     if (!run) throw new AppError('NOT_FOUND', '未找到该测试记录', 404);
     return c.json(ok(run));
   });
+  app.get('/api/birth-e2e/runs/:id/events', c => {
+    const runId = c.req.param('id');
+    const current = birthE2e.getRun(runId);
+    if (!current) throw new AppError('NOT_FOUND', '未找到该测试记录', 404);
+    const encoder = new TextEncoder();
+    let unsubscribe: (() => void) | null = null;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      unsubscribe?.();
+      unsubscribe = null;
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const pushRun = (run: unknown) => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(`event: run\ndata: ${JSON.stringify(run)}\n\n`));
+            const status = (run as { status?: string })?.status;
+            if (status && status !== 'running') {
+              cleanup();
+              controller.close();
+            }
+          } catch {
+            cleanup();
+          }
+        };
+        pushRun(current);
+        if (current.status === 'running') {
+          unsubscribe = birthE2e.subscribeRun(runId, pushRun);
+          heartbeat = setInterval(() => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(': ping\n\n'));
+            } catch {
+              cleanup();
+            }
+          }, 15_000);
+        }
+      },
+      cancel() {
+        cleanup();
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        Connection: 'keep-alive',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
   app.get('/api/birth-e2e/runs/:id/screen', c => {
     const frame = birthE2e.getScreenFrame(c.req.param('id'));
     if (!frame) return c.body(null, 404);

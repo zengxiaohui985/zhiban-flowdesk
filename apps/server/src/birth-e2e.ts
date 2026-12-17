@@ -1,24 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { ChildProcess } from 'node:child_process';
+import type { Request, Response as PwResponse } from 'playwright-core';
 import {
-  captureViewportJpeg,
+  acquireBrowserSession,
   cleanPersonName,
-  dispatchPointerAction,
   inspectFormDom,
-  launchLocalChrome,
-  loginInChrome,
+  isApiTrafficUrl,
   resolveLocalChromePath,
   runFatherAuthStateMachine,
   runFatherSignStateMachine,
   runMotherFormStateMachine,
-  startScreencast,
+  toShortApiPath,
   type BrowserInteractInput,
-  type CdpSession,
+  type BrowserRunSession,
   type FormDomProbe,
   type StateMachineProgress,
-} from './birth-e2e-browser.ts';
+} from './birth-e2e/index.ts';
 import type {
   BirthE2eConfig,
   BirthE2eDiagnosis,
@@ -348,7 +346,7 @@ function diagnoseFailure(errorText: string, mode: BirthE2eMode, env: LoginEnv): 
     };
   }
   return {
-    title: `${mode === 'fast' ? '极速造件' : mode === 'ui' ? '完整 UI 填表' : '仅父亲签章'}执行异常`,
+    title: `${mode === 'fast' ? '极速造件' : mode === 'ui' ? '全流程模拟' : '仅父亲签章'}执行异常`,
     detail: errorText,
     suggestion: '可核对右侧定格画面中的校验提示或弹窗，修复后重新执行。',
     level: 'error',
@@ -366,11 +364,28 @@ export function createBirthE2eRunner(options: {
 
   let activeRun: BirthE2eRun | null = null;
   let activeAbort: AbortController | null = null;
-  let activeChild: ChildProcess | null = null;
-  let activeCdp: CdpSession | null = null;
+  let activeSession: BrowserRunSession | null = null;
   const screenFrames = new Map<string, Buffer>();
   const frameSubscribers = new Map<string, Set<(frame: Buffer | null) => void>>();
+  const runSubscribers = new Map<string, Set<(run: BirthE2eRun) => void>>();
   const domProbes = new Map<string, FormDomProbe>();
+
+  const notifyRun = (run: BirthE2eRun) => {
+    const subs = runSubscribers.get(run.id);
+    if (!subs) return;
+    for (const cb of subs) {
+      try {
+        cb(run);
+      } catch {
+        // ignore subscriber error
+      }
+    }
+  };
+
+  const persistRun = (run: BirthE2eRun) => {
+    options.store.saveBirthE2eRun(run);
+    notifyRun(run);
+  };
 
   const pushLiveFrame = (runId: string, frame: Buffer) => {
     screenFrames.set(runId, frame);
@@ -453,7 +468,7 @@ export function createBirthE2eRunner(options: {
         step.detail = undefined;
       }
     });
-    options.store.saveBirthE2eRun(run);
+    persistRun(run);
   };
 
   const recordFrame = (run: BirthE2eRun, info: StateMachineProgress, stageKey?: BirthE2eStage['key']) => {
@@ -469,7 +484,7 @@ export function createBirthE2eRunner(options: {
         st.summary = `${info.pageTitle} · ${info.action}`.slice(0, 64);
       }
     }
-    options.store.saveBirthE2eRun(run);
+    persistRun(run);
   };
 
   const sleep = (ms: number, signal?: AbortSignal) =>
@@ -496,7 +511,7 @@ export function createBirthE2eRunner(options: {
     if (level === 'error') console.error(`${tag} ${message}`);
     else if (level === 'warn') console.warn(`${tag} ${message}`);
     else console.log(`${tag} ${message}`);
-    options.store.saveBirthE2eRun(run);
+    persistRun(run);
   };
 
   const updateStage = (
@@ -507,7 +522,7 @@ export function createBirthE2eRunner(options: {
     const st = run.stages.find(s => s.key === key);
     if (!st) return;
     Object.assign(st, patch);
-    options.store.saveBirthE2eRun(run);
+    persistRun(run);
   };
 
   const updateSubStep = (
@@ -520,7 +535,7 @@ export function createBirthE2eRunner(options: {
     const sub = st?.steps.find(s => s.id === stepId);
     if (!sub) return;
     Object.assign(sub, patch);
-    options.store.saveBirthE2eRun(run);
+    persistRun(run);
   };
 
   function resolveTemplateObj(config: BirthE2eConfig): Record<string, unknown> {
@@ -817,25 +832,24 @@ export function createBirthE2eRunner(options: {
     const fatherClean = cleanPersonName(pair.fatherName);
 
     const tPre = Date.now();
-    updateStage(run, 'precheck', { status: 'running', summary: '正在启动本机 Chrome 浏览器…' });
+    updateStage(run, 'precheck', { status: 'running', summary: '正在初始化浏览器会话…' });
     updateSubStep(run, 'precheck', 'sso', { status: 'running' });
-    pushLog(run, 'info', `复用本机浏览器：${chromePath} (${opts.headed ? '有头观察' : '无头 + 实时预览屏'})`, 'precheck');
+    pushLog(run, 'info', `复用本机浏览器（Playwright 常驻池）：${chromePath} (${opts.headed ? '有头观察' : '无头 + 实时预览屏'})`, 'precheck');
 
-    const browser = await launchLocalChrome({ env: run.env, headed: opts.headed, customChromePath: customExe });
+    const session = await acquireBrowserSession({ env: run.env, headed: opts.headed, customChromePath: customExe });
     let failedKeepOpen = false;
     let stopScreencast: (() => Promise<void>) | null = null;
     const recentApis: Array<{ url: string; status: number; at: number }> = [];
     try {
-      const { cdp } = browser;
-      activeCdp = cdp;
-      stopScreencast = await startScreencast(cdp, buf => {
+      activeSession = session;
+      stopScreencast = await session.startScreencast(buf => {
         pushLiveFrame(run.id, buf);
       });
 
       const sso = await createSsoSession(run.env, pair.motherUserId, fetcher, signal);
       if (run.mode !== 'sign') {
-        await loginInChrome(cdp, origin, pair.motherUserId, signal);
-        const frame = await captureViewportJpeg(cdp);
+        await session.loginWithUserId(origin, pair.motherUserId, signal);
+        const frame = await session.captureJpeg();
         recordFrame(run, { pageId: 'sso', pageTitle: 'SSO 登录成功', action: `母亲 ${motherClean} 已登录`, frame }, 'precheck');
         pushLog(run, 'info', `母亲账号 ${motherClean} 已通过 SSO 登录本机 Chrome`, 'precheck');
       }
@@ -868,12 +882,12 @@ export function createBirthE2eRunner(options: {
         updateStage(run, 'father_auth', { status: 'running', summary: '正在切换父亲账号登录…' });
         if (pair.fatherUserId.trim()) {
           updateSubStep(run, 'father_auth', 'father_login', { status: 'running', detail: `正在登录父亲账号 ${fatherClean}…` });
-          await loginInChrome(cdp, origin, pair.fatherUserId.trim(), signal);
+          await session.loginWithUserId(origin, pair.fatherUserId.trim(), signal);
           updateSubStep(run, 'father_auth', 'father_login', { status: 'pass', detail: `父亲 ${fatherClean} 已登录` });
 
           updateSubStep(run, 'father_auth', 'father_confirm', { status: 'running', detail: '正在打开父亲授权页…' });
           await runFatherAuthStateMachine({
-            cdp,
+            session,
             explainUrl,
             pair,
             signal,
@@ -893,113 +907,84 @@ export function createBirthE2eRunner(options: {
         const tSub = Date.now();
         updateStage(run, 'mother_submit', { status: 'running', summary: '正在切回母亲账号并进入填报页…' });
         updateSubStep(run, 'mother_submit', 'mother_prep', { status: 'running', detail: `正在登录母亲账号 ${motherClean}…` });
-        await loginInChrome(cdp, origin, pair.motherUserId, signal);
+        await session.loginWithUserId(origin, pair.motherUserId, signal);
 
         let saveHit = false;
-        const apiReqs = new Map<string, { method: string; url: string; shortPath: string; startAt: number; status?: number; mimeType?: string }>();
-        const isApiTraffic = (url: string, type: string) => {
-          if (!url || /\.(js|css|png|jpg|jpeg|gif|webp|svg|woff2?|ttf|ico)(\?|$)/i.test(url)) return false;
-          return type === 'XHR' || type === 'Fetch' || url.includes('/api/') || url.includes('/ybsl/') || url.includes('/born/');
-        };
-        const toShortPath = (rawUrl: string) => {
-          try {
-            const u = new URL(rawUrl);
-            return `${u.pathname}${u.search ? u.search.slice(0, 60) : ''}`;
-          } catch {
-            return rawUrl.slice(0, 120);
+        const reqStartedAt = new Map<Request, number>();
+        const onApiReq = (req: Request) => {
+          if (isApiTrafficUrl(req.url(), req.resourceType())) {
+            reqStartedAt.set(req, Date.now());
           }
         };
-        cdp.on('Network.requestWillBeSent', params => {
-          const req = params.request as { url?: string; method?: string } | undefined;
-          const reqId = String(params.requestId || '');
-          const type = String(params.type || '');
-          if (reqId && req?.url && isApiTraffic(req.url, type)) {
-            apiReqs.set(reqId, {
-              method: String(req.method || 'GET').toUpperCase(),
-              url: req.url,
-              shortPath: toShortPath(req.url),
-              startAt: Date.now(),
-            });
-          }
-        });
-        cdp.on('Network.responseReceived', params => {
-          const reqId = String(params.requestId || '');
-          const resp = params.response as { url?: string; status?: number; mimeType?: string } | undefined;
-          const type = String(params.type || '');
-          if (resp?.url && isApiTraffic(resp.url, type)) {
-            recentApis.push({ url: resp.url.slice(0, 180), status: Number(resp.status || 0), at: Date.now() });
-            if (recentApis.length > 20) recentApis.shift();
-            const tracked = apiReqs.get(reqId);
-            if (tracked) {
-              tracked.status = Number(resp.status || 0);
-              tracked.mimeType = String(resp.mimeType || '');
-            } else if (reqId) {
-              apiReqs.set(reqId, {
-                method: 'REQ',
-                url: resp.url,
-                shortPath: toShortPath(resp.url),
-                startAt: Date.now(),
-                status: Number(resp.status || 0),
-                mimeType: String(resp.mimeType || ''),
-              });
-            }
-          }
-          if (resp?.url?.includes('saveBornData') && resp.status === 200) {
+        const onApiResp = (resp: PwResponse) => {
+          const req = resp.request();
+          const url = resp.url();
+          if (!isApiTrafficUrl(url, req.resourceType())) return;
+          const status = resp.status();
+          const startedAt = reqStartedAt.get(req) ?? Date.now();
+          reqStartedAt.delete(req);
+          const elapsedMs = Date.now() - startedAt;
+          const shortPath = toShortApiPath(url);
+          recentApis.push({ url: url.slice(0, 180), status, at: Date.now() });
+          if (recentApis.length > 20) recentApis.shift();
+
+          if (url.includes('saveBornData') && status === 200) {
             saveHit = true;
             pushLog(run, 'info', '捕获到 saveBornData HTTP 200 响应', 'mother_submit');
           }
-        });
-        cdp.on('Network.loadingFinished', params => {
-          const reqId = String(params.requestId || '');
-          const tracked = apiReqs.get(reqId);
-          if (!tracked) return;
-          apiReqs.delete(reqId);
-          const elapsedMs = Date.now() - tracked.startAt;
-          const isTextLike = !tracked.mimeType || /(json|text|javascript|xml|html)/i.test(tracked.mimeType);
+
+          const ct = resp.headers()['content-type'] || '';
+          const isTextLike = !ct || /(json|text|javascript|xml|html)/i.test(ct);
           if (!isTextLike) {
-            pushLog(run, 'info', `[API] ${tracked.method} ${tracked.shortPath} -> ${tracked.status ?? '?'} (${elapsedMs}ms, ${tracked.mimeType})`, 'mother_submit');
+            pushLog(run, 'info', `[API] ${req.method()} ${shortPath} -> ${status} (${elapsedMs}ms, ${ct})`, 'mother_submit');
             return;
           }
-          void cdp
-            .send<{ body?: string; base64Encoded?: boolean }>('Network.getResponseBody', { requestId: reqId })
-            .then(res => {
-              const raw = res?.body
-                ? (res.base64Encoded ? Buffer.from(res.body, 'base64').toString('utf8') : res.body)
-                : '';
+          void resp
+            .text()
+            .then(raw => {
               const compact = raw.replace(/\s+/g, ' ').trim().slice(0, 360);
-              const lvl = tracked.status && tracked.status >= 400 ? 'warn' : 'info';
-              pushLog(run, lvl, `[API] ${tracked.method} ${tracked.shortPath} -> ${tracked.status ?? '?'} (${elapsedMs}ms) ${compact ? `body=${compact}` : ''}`.trim(), 'mother_submit');
+              const lvl = status >= 400 ? 'warn' : 'info';
+              pushLog(run, lvl, `[API] ${req.method()} ${shortPath} -> ${status} (${elapsedMs}ms) ${compact ? `body=${compact}` : ''}`.trim(), 'mother_submit');
             })
             .catch(() => {
-              pushLog(run, 'info', `[API] ${tracked.method} ${tracked.shortPath} -> ${tracked.status ?? '?'} (${elapsedMs}ms)`, 'mother_submit');
+              pushLog(run, 'info', `[API] ${req.method()} ${shortPath} -> ${status} (${elapsedMs}ms)`, 'mother_submit');
             });
-        });
-        cdp.on('Network.loadingFailed', params => {
-          const reqId = String(params.requestId || '');
-          const tracked = apiReqs.get(reqId);
-          if (!tracked) return;
-          apiReqs.delete(reqId);
-          const elapsedMs = Date.now() - tracked.startAt;
-          pushLog(run, 'warn', `[API FAIL] ${tracked.method} ${tracked.shortPath} (${elapsedMs}ms) ${String(params.errorText || 'failed')}`, 'mother_submit');
-        });
+        };
+        const onApiFail = (req: Request) => {
+          const startedAt = reqStartedAt.get(req);
+          if (startedAt === undefined) return;
+          reqStartedAt.delete(req);
+          const elapsedMs = Date.now() - startedAt;
+          pushLog(run, 'warn', `[API FAIL] ${req.method()} ${toShortApiPath(req.url())} (${elapsedMs}ms) ${req.failure()?.errorText || 'failed'}`, 'mother_submit');
+        };
+
+        session.page.on('request', onApiReq);
+        session.page.on('response', onApiResp);
+        session.page.on('requestfailed', onApiFail);
 
         const stepStartedAt = new Map<string, number>([['mother_prep', Date.now()]]);
         const visitedSteps = new Set<string>(['mother_prep']);
 
-        await runMotherFormStateMachine({
-          cdp,
-          env: run.env,
-          explainUrl,
-          pair,
-          overrides,
-          signal,
-          isSaveHit: () => saveHit,
-          onProgress: info => {
-            recordFrame(run, info, 'mother_submit');
-            syncMotherStepFromPage(run, info.pageId, info.action, visitedSteps, stepStartedAt);
-          },
-          onLog: (level, msg) => pushLog(run, level, msg, 'mother_submit'),
-        });
+        try {
+          await runMotherFormStateMachine({
+            session,
+            env: run.env,
+            explainUrl,
+            pair,
+            overrides,
+            signal,
+            isSaveHit: () => saveHit,
+            onProgress: info => {
+              recordFrame(run, info, 'mother_submit');
+              syncMotherStepFromPage(run, info.pageId, info.action, visitedSteps, stepStartedAt);
+            },
+            onLog: (level, msg) => pushLog(run, level, msg, 'mother_submit'),
+          });
+        } finally {
+          session.page.off('request', onApiReq);
+          session.page.off('response', onApiResp);
+          session.page.off('requestfailed', onApiFail);
+        }
 
         // 填表状态机结束后，回查新生办件编码
         syncMotherStepFromPage(run, 'success', '正在回查办件编码…', visitedSteps, stepStartedAt);
@@ -1033,10 +1018,11 @@ export function createBirthE2eRunner(options: {
       } else {
         updateStage(run, 'father_sign', { status: 'running', summary: '正在执行父亲签章状态机…' });
         updateSubStep(run, 'father_sign', 'sign_entry', { status: 'running' });
-        await loginInChrome(cdp, origin, pair.fatherUserId.trim(), signal);
+        await session.loginWithUserId(origin, pair.fatherUserId.trim(), signal);
         await runFatherSignStateMachine({
-          cdp,
+          session,
           explainUrl,
+          fatherName: pair.fatherName,
           signal,
           onProgress: info => {
             recordFrame(run, info, 'father_sign');
@@ -1050,20 +1036,20 @@ export function createBirthE2eRunner(options: {
       }
 
       run.diagnosis = {
-        title: `${run.mode === 'ui' ? '完整 UI 填表' : '仅父亲签章'}执行完成`,
+        title: `${run.mode === 'ui' ? '全流程模拟' : '仅父亲签章'}执行完成`,
         detail: run.applyNo ? `已通过页面状态机完成执行，办件编码 ${run.applyNo}。` : '已通过页面状态机完成执行，可在右侧预览屏核对最终页面。',
         suggestion: '可直接跳转「办件查询」「办件比对」或「模拟办结」继续验证。',
         level: 'success',
       };
     } catch (err) {
       try {
-        const probe = await inspectFormDom(browser.cdp);
+        const probe = await inspectFormDom(session.page);
         probe.recentApis = recentApis.slice(-10);
         domProbes.set(run.id, probe);
       } catch {
         // ignore probe error
       }
-      const failFrame = await captureViewportJpeg(browser.cdp);
+      const failFrame = await session.captureJpeg();
       if (failFrame) {
         recordFrame(run, { pageId: run.currentPageId || 'error', pageTitle: run.currentPageTitle || '异常现场', action: '已定格异常瞬间画面', frame: failFrame });
       }
@@ -1074,11 +1060,9 @@ export function createBirthE2eRunner(options: {
       throw err;
     } finally {
       if (stopScreencast) await stopScreencast();
-      activeCdp = null;
+      activeSession = null;
       closeFrameStream(run.id);
-      if (!failedKeepOpen) {
-        await browser.close();
-      }
+      await session.close({ keepOpen: failedKeepOpen });
     }
   }
 
@@ -1107,15 +1091,27 @@ export function createBirthE2eRunner(options: {
         if (set && set.size === 0) frameSubscribers.delete(id);
       };
     },
+    subscribeRun(id: string, cb: (run: BirthE2eRun) => void): () => void {
+      let set = runSubscribers.get(id);
+      if (!set) {
+        set = new Set();
+        runSubscribers.set(id, set);
+      }
+      set.add(cb);
+      return () => {
+        set?.delete(cb);
+        if (set && set.size === 0) runSubscribers.delete(id);
+      };
+    },
     async interact(id: string, action: BrowserInteractInput): Promise<void> {
-      if (!activeCdp || activeRun?.id !== id || activeRun?.status !== 'running') {
+      if (!activeSession || activeRun?.id !== id || activeRun?.status !== 'running') {
         throw new AppError('NOT_RUNNING', '当前任务未在浏览器运行中，无法进行画面交互', 409);
       }
-      await dispatchPointerAction(activeCdp, action);
+      await activeSession.interact(action);
     },
     async getDomProbe(id: string): Promise<FormDomProbe> {
-      if (activeCdp && activeRun?.id === id && activeRun?.status === 'running') {
-        const probe = await inspectFormDom(activeCdp);
+      if (activeSession && activeRun?.id === id && activeRun?.status === 'running') {
+        const probe = await inspectFormDom(activeSession.page);
         domProbes.set(id, probe);
         return probe;
       }
@@ -1188,7 +1184,7 @@ export function createBirthE2eRunner(options: {
       activeRun = run;
       activeAbort = new AbortController();
       const signal = activeAbort.signal;
-      options.store.saveBirthE2eRun(run);
+      persistRun(run);
 
       void (async () => {
         try {
@@ -1241,10 +1237,9 @@ export function createBirthE2eRunner(options: {
           }
           pushLog(run, aborted ? 'warn' : 'error', aborted ? '任务已手动终止' : `执行失败：${message}`);
         } finally {
-          options.store.saveBirthE2eRun(run);
+          persistRun(run);
           if (activeRun?.id === run.id) {
             activeAbort = null;
-            activeChild = null;
           }
         }
       })();
@@ -1257,13 +1252,6 @@ export function createBirthE2eRunner(options: {
       }
       const runId = activeRun.id;
       activeAbort?.abort();
-      if (activeChild) {
-        try {
-          activeChild.kill('SIGTERM');
-        } catch {
-          // ignore
-        }
-      }
       return { stopped: true, runId };
     },
   };
