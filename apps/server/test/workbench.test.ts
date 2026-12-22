@@ -258,3 +258,51 @@ test('birth case cache stores up to 20 latest entries isolated by env, applyNo, 
     store.close();
   }
 });
+
+test('birthMaterialDownload logs in via userId SSO cookie jar and streams binary material', async () => {
+  const calls: Array<{ url: string; method: string; cookie: string | null }> = [];
+  const pdfBytes = new TextEncoder().encode('%PDF-1.4\n%demo-material\n');
+  const service = createService('live', undefined, async (input, init) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    calls.push({ url, method: init?.method || 'GET', cookie: headers.get('cookie') });
+    if (url.includes('/uc/oauth2.0/authorize.do')) {
+      return new Response('tok_mat_123', { status: 200 });
+    }
+    if (url.includes('/smzy/shspace/loginsso/in')) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          'set-cookie': 'SESSION=sess-mat-xyz; Path=/smzy/; HttpOnly',
+          location: 'https://zwdtyjschange.sh.gov.cn/smzy/home',
+        },
+      });
+    }
+    if (url.includes('/smzy/home')) {
+      return new Response('ok', { status: 200 });
+    }
+    if (url.includes('/smzy/onething-born-sh/api/v1/born/common/materials/download')) {
+      return new Response(pdfBytes, {
+        status: 200,
+        headers: { 'content-type': 'application/pdf' },
+      });
+    }
+    return new Response('not found', { status: 404 });
+  });
+
+  const file = await service.birthMaterialDownload({
+    env: 'test',
+    userId: 'uid-mat-1',
+    fileId: 'FILE_12345',
+    fileName: '登记表.pdf',
+    preview: true,
+  });
+  assert.equal(file.type, 'application/pdf');
+  assert.deepEqual(Array.from(file.data), Array.from(pdfBytes));
+  const dlCall = calls.find(c => c.url.includes('/api/v1/born/common/materials/download'));
+  assert(dlCall);
+  assert.equal(dlCall.method, 'GET');
+  assert.match(dlCall.url, /fileId=FILE_12345/);
+  assert.match(dlCall.url, /fileName=%E7%99%BB%E8%AE%B0%E8%A1%A8\.pdf/);
+  assert.equal(dlCall.cookie, 'SESSION=sess-mat-xyz');
+});

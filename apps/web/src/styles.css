@@ -2351,3 +2351,112 @@ h1, h2, h3, p { margin: 0; }
   .e2e-pair-cards { grid-template-columns: 1fr; }
   .e2e-matter-grid { grid-template-columns: 1fr; }
 }
+
+/* ===== 出生一件事 · 办件查询 ===== */
+.bcq-query-bar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.4fr) auto;
+  gap: 14px;
+  align-items: end;
+}
+.bcq-split {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.bcq-nav-card {
+  position: sticky;
+  top: 16px;
+  padding: 12px 10px;
+  border-radius: 16px;
+  background: var(--glass-card);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-card);
+}
+.bcq-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px 10px;
+  border-bottom: 1px solid var(--hairline-soft);
+  margin-bottom: 8px;
+}
+.bcq-apply-copy {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bcq-apply-copy:hover {
+  color: var(--accent);
+}
+.bcq-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+}
+.bcq-nav-btn {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.bcq-nav-btn:hover {
+  background: rgba(15, 23, 42, 0.04);
+}
+.bcq-nav-btn.is-active {
+  background: rgba(0, 122, 255, 0.09);
+  border-color: rgba(0, 122, 255, 0.28);
+}
+.bcq-nav-name {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bcq-nav-btn.is-active .bcq-nav-name {
+  color: #0058c6;
+  font-weight: 600;
+}
+.bcq-detail-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.bcq-dt-key {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+@media (max-width: 1080px) {
+  .bcq-query-bar,
+  .bcq-split {
+    grid-template-columns: 1fr;
+  }
+  .bcq-nav-card {
+    position: static;
+  }
+}

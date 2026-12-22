@@ -65,6 +65,13 @@ export const birthMockCompleteInput = z.object({
   status: z.string().trim().min(1).max(30).default('办结'),
   resultCertNo: z.string().trim().max(32).optional(),
 });
+export const birthMaterialDownloadInput = z.object({
+  env: loginEnv,
+  userId: z.string().trim().min(1, '请提供登录用户 ID').max(120),
+  fileId: z.string().trim().min(1, '缺少文件标识 fileId').max(200),
+  fileName: z.string().trim().max(240).optional(),
+  preview: z.boolean().default(false),
+});
 export const cryptoAlgorithm = z.enum(['aes', 'sm4']);
 export const cryptoMode = z.enum(['ecb', 'cbc']);
 export const cryptoEncoding = z.enum(['hex', 'base64']);
@@ -205,6 +212,7 @@ export type BirthCompareAppliesInput = z.infer<typeof birthCompareAppliesInput>;
 export type BirthCompareApplyItem = { applyNo: string; insertTime?: string };
 export type BirthCompareFetchInput = z.infer<typeof birthCompareFetchInput>;
 export type BirthMockCompleteInput = z.infer<typeof birthMockCompleteInput>;
+export type BirthMaterialDownloadInput = z.infer<typeof birthMaterialDownloadInput>;
 export type LoginAccount = { id: string; name: string; userId: string; userType: LoginUserType };
 export type LoginUrl = { id: string; name: string; env: LoginEnv; userType: LoginUrlScope; url: string };
 export type LoginTokenResult = { env: LoginEnv; targetOrigin: string; userId: string; userType: LoginUserType; token: string; loginUrl: string; callbackUrl?: string };

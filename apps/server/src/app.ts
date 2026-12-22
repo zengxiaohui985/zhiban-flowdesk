@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareAppliesInput, birthCompareFetchInput, birthMockCompleteInput, birthE2ePairInput, birthE2eConfigInput, birthE2eStartInput, birthE2eResetInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, wandaPresetInput, wandaInvokeInput, codeInput } from '@zhiban/contracts';
+import { caseQueryInput, bookQueryInput, certQueryInput, certResourceInput, materialInput, hukouQueryInput, personQueryInput, marriageQueryInput, deliveryQueryInput, loginAccountInput, loginUrlInput, loginTokenInput, birthCompareAppliesInput, birthCompareFetchInput, birthMaterialDownloadInput, birthMockCompleteInput, birthE2ePairInput, birthE2eConfigInput, birthE2eStartInput, birthE2eResetInput, cryptoActionInput, cryptoSmartInput, cryptoKeyInput, aiModelInput, aiSkillCreateInput, aiSkillUpdateInput, aiCompareFullInput, wandaPresetInput, wandaInvokeInput, codeInput } from '@zhiban/contracts';
 import { encryptText, decryptText, smartDecryptText, DEFAULT_SM4_IV } from './crypto-engine.ts';
 import { listSkills, resolveSceneSkills, createSkill, saveSkill, removeSkill, testAiModel, analyzeFullCaseDiff } from './ai.ts';
 import { invokeWandaGateway } from './wanda.ts';
@@ -228,6 +228,7 @@ export function createApp(options: { mode: 'sample' | 'live'; store: Store; serv
   }
   app.post('/api/certificates/thumbnail', async c => { const body = await input(c.req, certResourceInput); return binary(await service.thumbnail(body.queryId, body.certUuid, c.req.raw.signal), '证照缩略图', true); });
   app.post('/api/cases/material-file', async c => { const body = await input(c.req, materialInput); return binary(await service.materialFile(body.stuffId, c.req.raw.signal), body.filename, body.preview); });
+  app.post('/api/birth/material-download', async c => { const body = await input(c.req, birthMaterialDownloadInput); return binary(await service.birthMaterialDownload(body, c.req.raw.signal), body.fileName || '材料', body.preview); });
   app.get('/api/cert-codes', c => c.json(ok(store.list())));
   app.post('/api/cert-codes', async c => c.json(ok(store.save(await input(c.req, codeInput))), 201));
   app.put('/api/cert-codes/:id', async c => c.json(ok(store.update(c.req.param('id'), await input(c.req, codeInput)))));
