@@ -6,6 +6,7 @@ import type {
   BirthCompareApplyItem,
   BirthCompareCaseResult,
   BirthCompareFetchInput,
+  BirthMaterialDownloadInput,
   BirthMockCompleteInput,
   BirthMockCompleteResult,
   BookInput,
@@ -664,6 +665,96 @@ export function createService(mode: 'sample' | 'live', config?: RuntimeConnectio
         upstreamStatus: res.status,
         message,
       };
+    },
+    async birthMaterialDownload(input: BirthMaterialDownloadInput, signal?: AbortSignal): Promise<{ data: Uint8Array; type: string }> {
+      if (mode === 'sample') throw new AppError('SAMPLE_FILE_MISSING', '案例模式未附材料文件', 404);
+      const targetOrigin = input.env === 'production' ? 'https://zwdt.sh.gov.cn' : 'https://zwdtyjschange.sh.gov.cn';
+      const envLabel = input.env === 'production' ? '正式' : '测试';
+      const timeoutSignal = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000));
+
+      // 1. 获取登录 access_token
+      const authUrl = `https://zwdtuser.sh.gov.cn/uc/oauth2.0/authorize.do?zwdtsw_user_id=${encodeURIComponent(input.userId)}`;
+      let authRes: Response;
+      try {
+        authRes = await fetcher(authUrl, { method: 'GET', signal: timeoutSignal(), redirect: 'manual' });
+      } catch (error) {
+        const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+        throw new AppError('UPSTREAM_NETWORK', signal?.aborted ? '请求已取消' : `获取登录 Token 失败${code ? `（${code}）` : ''}，请检查网络及 VPN`, 502);
+      }
+      if (!authRes.ok) throw new AppError('UPSTREAM_HTTP', `获取登录 Token 失败：HTTP ${authRes.status}`, 502);
+      const token = new TextDecoder().decode(await bytes(authRes, 64 * 1024)).trim();
+      if (!token || token.startsWith('<')) throw new AppError('RESPONSE_FORMAT', '授权接口未返回有效的 access_token', 502);
+
+      // 2. SSO 登录收集 Cookie
+      const cookieJar = new Map<string, { name: string; value: string }>();
+      const collectCookies = (res: Response) => {
+        const rawList = typeof res.headers.getSetCookie === 'function'
+          ? res.headers.getSetCookie()
+          : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')!] : []);
+        for (const item of rawList) {
+          const parts = item.split(';').map(p => p.trim());
+          const pair = parts[0];
+          const eq = pair?.indexOf('=');
+          if (!pair || !eq || eq <= 0) continue;
+          const name = pair.slice(0, eq).trim();
+          const value = pair.slice(eq + 1).trim();
+          const pathAttr = parts.find(p => /^path=/i.test(p))?.slice(5) || '/';
+          cookieJar.set(`${name}@${pathAttr}`, { name, value });
+        }
+      };
+      const cookieHeader = () => [...cookieJar.values()].map(c => `${c.name}=${c.value}`).join('; ');
+
+      let ssoUrl = `${targetOrigin}/smzy/shspace/loginsso/in?access_token=${encodeURIComponent(token)}`;
+      for (let hop = 0; hop < 5; hop++) {
+        let ssoRes: Response;
+        try {
+          const headers: Record<string, string> = { Accept: '*/*' };
+          const ck = cookieHeader();
+          if (ck) headers.Cookie = ck;
+          ssoRes = await fetcher(ssoUrl, { method: 'GET', headers, signal: timeoutSignal(), redirect: 'manual' });
+        } catch (error) {
+          const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+          const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+          throw new AppError('UPSTREAM_NETWORK', signal?.aborted ? '请求已取消' : `SSO 登录（${envLabel}）失败${code ? `（${code}）` : ''}`, 502);
+        }
+        collectCookies(ssoRes);
+        const location = ssoRes.headers.get('location');
+        if (ssoRes.status >= 300 && ssoRes.status < 400 && location) {
+          const next = new URL(location, ssoUrl);
+          if (next.origin !== targetOrigin) break;
+          ssoUrl = next.toString();
+          continue;
+        }
+        break;
+      }
+
+      // 3. 调用公共材料下载接口
+      const dlUrl = new URL('/smzy/onething-born-sh/api/v1/born/common/materials/download', targetOrigin);
+      dlUrl.searchParams.set('fileId', input.fileId);
+      if (input.fileName?.trim()) dlUrl.searchParams.set('fileName', input.fileName.trim());
+      const headers: Record<string, string> = {
+        Accept: '*/*',
+        'Content-Type': 'application/json',
+      };
+      const ck = cookieHeader();
+      if (ck) headers.Cookie = ck;
+
+      let dlRes: Response;
+      try {
+        dlRes = await fetcher(dlUrl.toString(), { method: 'GET', headers, signal: timeoutSignal(), redirect: 'manual' });
+      } catch (error) {
+        const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+        throw new AppError('UPSTREAM_NETWORK', signal?.aborted ? '请求已取消' : `下载材料（${envLabel}）失败${code ? `（${code}）` : ''}`, 502);
+      }
+      if (dlRes.status >= 300 && dlRes.status < 400) {
+        throw new AppError('UPSTREAM_AUTH', `下载材料（${envLabel}）被重定向（HTTP ${dlRes.status}），登录会话未生效`, 502);
+      }
+      if (!dlRes.ok) {
+        throw new AppError('UPSTREAM_HTTP', `下载材料（${envLabel}）失败：HTTP ${dlRes.status}`, 502);
+      }
+      return fileResponse(dlRes);
     },
   };
 }

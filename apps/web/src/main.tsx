@@ -34,6 +34,7 @@ import { CodesPage } from './codes.tsx';
 import { ConnectionsPage } from './connections.tsx';
 import { HukouPage } from './hukou.tsx';
 import { PersonBasicPage, MarriagePage, DeliveryPage } from './birth.tsx';
+import { BirthCaseQueryPage } from './birth-case-query.tsx';
 import { BirthComparePage } from './birth-compare.tsx';
 import { BirthCompletePage } from './birth-complete.tsx';
 import { BirthE2ePage } from './birth-e2e.tsx';
@@ -72,6 +73,7 @@ const navigation = [
       { key: 'person', icon: <TeamOutlined />, label: '人员基本信息' },
       { key: 'marriage', icon: <HeartOutlined />, label: '婚姻核验' },
       { key: 'delivery', icon: <ReadOutlined />, label: '分娩信息' },
+      { key: 'birth-case-query', icon: <FileSearchOutlined />, label: '办件查询' },
       { key: 'birth-compare', icon: <DiffOutlined />, label: '办件比对' },
       { key: 'birth-complete', icon: <CheckCircleOutlined />, label: '模拟办结' },
       { key: 'birth-e2e', icon: <ExperimentOutlined />, label: '全流程测试' },
@@ -117,6 +119,7 @@ const parentModuleOf: Record<string, string> = {
   person: 'mod-birth',
   marriage: 'mod-birth',
   delivery: 'mod-birth',
+  'birth-case-query': 'mod-birth',
   'birth-compare': 'mod-birth',
   'birth-complete': 'mod-birth',
   'birth-e2e': 'mod-birth',
@@ -140,6 +143,7 @@ const titles: Record<string, [string, string]> = {
   person: ['出生一件事', '人员基本信息'],
   marriage: ['出生一件事', '婚姻核验'],
   delivery: ['出生一件事', '分娩信息'],
+  'birth-case-query': ['出生一件事', '办件查询'],
   'birth-compare': ['出生一件事', '办件比对'],
   'birth-complete': ['出生一件事', '模拟办结'],
   'birth-e2e': ['出生一件事', '全流程测试'],
@@ -251,6 +255,8 @@ function Workbench() {
             <BirthComparePage accounts={bootstrap.loginAccounts} />
           ) : active === 'birth-complete' ? (
             <BirthCompletePage accounts={bootstrap.loginAccounts} />
+          ) : active === 'birth-case-query' ? (
+            <BirthCaseQueryPage accounts={bootstrap.loginAccounts} />
           ) : active === 'birth-e2e' ? (
             <BirthE2ePage accounts={bootstrap.loginAccounts} onNavigate={key => { location.hash = key; setActive(key); }} />
           ) : active === 'login-helper' ? (
