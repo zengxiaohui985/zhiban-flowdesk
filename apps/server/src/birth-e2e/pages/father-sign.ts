@@ -63,6 +63,7 @@ export async function runFatherSignStateMachine(options: {
     }
 
     if (state.pageId === 'book-list') {
+      await session.waitForBusinessApisIdle({ signal, settleMs: 500, maxWaitMs: 12_000 });
       const res = await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['去签名', '去签章']),
@@ -71,6 +72,11 @@ export async function runFatherSignStateMachine(options: {
         noApiGraceMs: 1_200,
       });
       if (!res.result) {
+        if (retries < 2) {
+          onLog('info', '[待签章办件列表] 暂未渲染「去签名」按钮，等待接口与页面加载后重试');
+          await sleepWithAbort(1000, signal);
+          continue;
+        }
         const msg = '[待签章办件列表] 未发现待签办件「去签名」按钮，已熔断';
         onLog('warn', msg);
         await emitProgress(session, 'book-list', '待签章办件列表', msg, onProgress);
@@ -82,6 +88,7 @@ export async function runFatherSignStateMachine(options: {
     }
 
     if (state.pageId === 'pdf-preview') {
+      await session.waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 12_000 });
       await session.runActionAndWaitForApis({
         signal,
         trigger: () => clickButtonByText(page, ['签章', '确认签章']),

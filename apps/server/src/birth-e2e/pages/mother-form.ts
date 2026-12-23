@@ -312,9 +312,17 @@ export async function runMotherFormStateMachine(options: {
         throw new Error(msg);
       }
       if (isValidationDialog && retries >= 2) {
-        const msg = `[${state.pageTitle}] 表单校验拦截：「${dlg}」`;
+        const failedApis = session.getRecentFailedApis(120_000);
+        const apiHint =
+          failedApis.length > 0
+            ? `（关联上游接口异常：${failedApis
+                .slice(-2)
+                .map(a => `${a.method} ${a.path} -> HTTP ${a.status || 'ERR'}`)
+                .join('，')}）`
+            : '';
+        const msg = `[${state.pageTitle}] 表单校验拦截：「${dlg}」${apiHint}`;
         onLog('warn', msg);
-        await emitProgress(session, state.pageId, state.pageTitle, `校验拦截熔断：${dlg}`, onProgress);
+        await emitProgress(session, state.pageId, state.pageTitle, `校验拦截熔断：${dlg}${apiHint}`, onProgress);
         throw new Error(msg);
       }
       const dismissed = await dismissInfoDialogs(page);
@@ -366,6 +374,7 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId === 'precheck') {
+      await session.waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 12_000 });
       await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       await session.runActionAndWaitForApis({
         signal,
@@ -380,6 +389,8 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId === 'material') {
+      // 材料复用接口（certificate-reuse）常耗时 3~5 秒，先等业务接口静默再检查是否已有复用预览图
+      await session.waitForBusinessApisIdle({ signal, settleMs: 500, maxWaitMs: 15_000 });
       const hasFileInput = (await page.locator('input[type="file"]').count()) > 0;
       const hasExistingPreview = hasFileInput
         ? await page.evaluate(() => Boolean(document.querySelector('.van-uploader__preview, .van-uploader__preview-image')))
@@ -418,6 +429,7 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId === 'guide') {
+      await session.waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 12_000 });
       const serializedRules = BIRTH_GUIDE_RULES.map(rule => ({
         id: rule.id,
         pattern: rule.questionPattern.source,
@@ -425,62 +437,68 @@ export async function runMotherFormStateMachine(options: {
       }));
       const appliedSummary: string[] = [];
       for (let round = 0; round < 3; round++) {
-        const roundResult = await page.evaluate(rules => {
-          const isVis = (el: Element | null): el is HTMLElement => {
-            if (!el) return false;
-            const r = el.getBoundingClientRect();
-            const s = getComputedStyle(el);
-            return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
-          };
-          const isRadioDisabled = (el: HTMLElement): boolean => {
-            if (el.classList.contains('van-radio--disabled') || el.getAttribute('aria-disabled') === 'true') return true;
-            const inp = el.querySelector<HTMLInputElement>('input[type="radio"]');
-            return Boolean(inp?.disabled);
-          };
-          const isRadioChecked = (el: HTMLElement): boolean => {
-            if (el.getAttribute('aria-checked') === 'true') return true;
-            if (el.querySelector('.van-radio__icon--checked')) return true;
-            const inp = el.querySelector<HTMLInputElement>('input[type="radio"]');
-            return Boolean(inp?.checked);
-          };
-          const groups = Array.from(document.querySelectorAll<HTMLElement>('.van-radio-group, [role="radiogroup"]')).filter(isVis);
-          const clicked: string[] = [];
-          const skippedLocked: string[] = [];
-          for (const group of groups) {
-            const radios = Array.from(group.querySelectorAll<HTMLElement>('.van-radio, [role="radio"]')).filter(isVis);
-            if (radios.length === 0) continue;
-            let card: HTMLElement | null = group.parentElement;
-            let stem = '';
-            for (let depth = 0; depth < 4 && card; depth++) {
-              const subGroups = card.querySelectorAll('.van-radio-group, [role="radiogroup"]');
-              if (subGroups.length > 1) break;
-              const txt = (card.innerText || '').replace(/\s+/g, ' ').trim();
-              if (/[？?]|（单选）|\(单选\)/.test(txt)) {
-                stem = txt;
-                break;
+        const roundRun = await session.runActionAndWaitForApis({
+          signal,
+          trigger: () =>
+            page.evaluate(rules => {
+              const isVis = (el: Element | null): el is HTMLElement => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const s = getComputedStyle(el);
+                return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+              };
+              const isRadioDisabled = (el: HTMLElement): boolean => {
+                if (el.classList.contains('van-radio--disabled') || el.getAttribute('aria-disabled') === 'true') return true;
+                const inp = el.querySelector<HTMLInputElement>('input[type="radio"]');
+                return Boolean(inp?.disabled);
+              };
+              const isRadioChecked = (el: HTMLElement): boolean => {
+                if (el.getAttribute('aria-checked') === 'true') return true;
+                if (el.querySelector('.van-radio__icon--checked')) return true;
+                const inp = el.querySelector<HTMLInputElement>('input[type="radio"]');
+                return Boolean(inp?.checked);
+              };
+              const groups = Array.from(document.querySelectorAll<HTMLElement>('.van-radio-group, [role="radiogroup"]')).filter(isVis);
+              const clicked: string[] = [];
+              const skippedLocked: string[] = [];
+              for (const group of groups) {
+                const radios = Array.from(group.querySelectorAll<HTMLElement>('.van-radio, [role="radio"]')).filter(isVis);
+                if (radios.length === 0) continue;
+                let card: HTMLElement | null = group.parentElement;
+                let stem = '';
+                for (let depth = 0; depth < 4 && card; depth++) {
+                  const subGroups = card.querySelectorAll('.van-radio-group, [role="radiogroup"]');
+                  if (subGroups.length > 1) break;
+                  const txt = (card.innerText || '').replace(/\s+/g, ' ').trim();
+                  if (/[？?]|（单选）|\(单选\)/.test(txt)) {
+                    stem = txt;
+                    break;
+                  }
+                  card = card.parentElement;
+                }
+                if (!stem) continue;
+                const matched = rules.find(r => new RegExp(r.pattern).test(stem));
+                if (!matched) continue;
+                if (radios.every(isRadioDisabled)) {
+                  skippedLocked.push(matched.id);
+                  continue;
+                }
+                const target = radios.find(r => (r.innerText || '').replace(/\s+/g, '').trim() === matched.answer);
+                if (!target || isRadioDisabled(target)) continue;
+                if (!isRadioChecked(target)) {
+                  target.scrollIntoView({ block: 'center', behavior: 'instant' });
+                  target.click();
+                  clicked.push(`${matched.id}=${matched.answer}`);
+                }
               }
-              card = card.parentElement;
-            }
-            if (!stem) continue;
-            const matched = rules.find(r => new RegExp(r.pattern).test(stem));
-            if (!matched) continue;
-            if (radios.every(isRadioDisabled)) {
-              skippedLocked.push(matched.id);
-              continue;
-            }
-            const target = radios.find(r => (r.innerText || '').replace(/\s+/g, '').trim() === matched.answer);
-            if (!target || isRadioDisabled(target)) continue;
-            if (!isRadioChecked(target)) {
-              target.scrollIntoView({ block: 'center', behavior: 'instant' });
-              target.click();
-              clicked.push(`${matched.id}=${matched.answer}`);
-            }
-          }
-          return { clicked, skippedLocked };
-        }, serializedRules);
-        if (roundResult.clicked.length > 0) {
-          appliedSummary.push(...roundResult.clicked);
-          await sleepWithAbort(450, signal);
+              return { clicked, skippedLocked };
+            }, serializedRules),
+          maxWaitMs: 8_000,
+          settleMs: 400,
+          noApiGraceMs: 450,
+        });
+        if (roundRun.result.clicked.length > 0) {
+          appliedSummary.push(...roundRun.result.clicked);
         } else {
           break;
         }
@@ -503,6 +521,7 @@ export async function runMotherFormStateMachine(options: {
     }
 
     if (state.pageId === 'continue-overlay') {
+      await session.waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 12_000 });
       await checkVisibleAgreements(page);
       await sleepWithAbort(PAGE_STEP_PAUSE_MS, signal);
       await session.runActionAndWaitForApis({

@@ -221,6 +221,7 @@ export async function runFatherAuthStateMachine(options: {
     }
 
     if (state.pageId === 'accredit') {
+      await session.waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 10_000 });
       await emitProgress(
         session,
         'accredit',
@@ -265,6 +266,7 @@ export async function runFatherAuthStateMachine(options: {
     }
 
     if (state.pageId === 'father-auth-view') {
+      await session.waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 10_000 });
       await emitProgress(session, 'father-auth-view', '父亲授权记录', '检测到已有授权记录，准备撤回…', onProgress);
       if (env === 'production') {
         onLog?.('info', '[父亲授权记录] 生产环境禁止自动撤回，保留既有父亲授权并继续');

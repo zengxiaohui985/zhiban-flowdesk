@@ -5,6 +5,7 @@ export {
   waitUntil,
   type BrowserInteractInput,
   type BrowserRunSession,
+  type FailedBusinessApi,
 } from './browser-pool.ts';
 export {
   detectPageState,

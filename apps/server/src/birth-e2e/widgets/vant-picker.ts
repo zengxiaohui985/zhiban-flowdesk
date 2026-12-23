@@ -313,7 +313,10 @@ async function selectInsidePopup(
         if (wheelCols.length > 0 || Boolean(popup.querySelector('.van-picker__columns'))) {
           const wheelLoading = Array.from(popup.querySelectorAll('.van-picker__loading, .van-loading')).some(isVis);
           const allItems = wheelCols.flatMap(col => Array.from(col.querySelectorAll('.van-picker-column__item')));
-          if (wheelLoading || allItems.length === 0) return { kind: 'wait' as const, x: 0, y: 0, note: 'wheel-loading' };
+          const hasEmptyCol = wheelCols.length > 1 && wheelCols.some(col => col.querySelectorAll('.van-picker-column__item').length === 0);
+          if (wheelLoading || allItems.length === 0 || (lvl < 4 && hasEmptyCol)) {
+            return { kind: 'wait' as const, x: 0, y: 0, note: 'wheel-loading' };
+          }
           for (const col of wheelCols) {
             const colItems = Array.from(col.querySelectorAll<HTMLElement>('.van-picker-column__item')).filter(isVis);
             const sel = col.querySelector<HTMLElement>('.van-picker-column__item--selected');
@@ -401,11 +404,11 @@ async function selectInsidePopup(
     if (!action || action.kind === 'none') break;
     if (action.kind === 'wait') {
       consecutiveWaits += 1;
-      const idle = await session.waitForBusinessApisIdle({ signal, settleMs: 400, maxWaitMs: 6_000 });
-      if (idle.waitedMs === 0) {
-        await sleepWithAbort(400, signal);
+      const idle = await session.waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 8_000 });
+      if (idle.waitedMs < 300) {
+        await sleepWithAbort(450, signal);
       }
-      if (consecutiveWaits >= 6) break;
+      if (consecutiveWaits >= 8) break;
       continue;
     }
     consecutiveWaits = 0;
@@ -438,15 +441,24 @@ async function selectInsidePopup(
     if (action.kind === 'confirm') break;
   }
 
-  // 兜底关闭残留浮层，并等待选值后可能由 Vue watcher 延迟触发的级联接口（如 jsLinkage -> area/query）全部静默
-  await page.evaluate(() => {
-    const closeBtn = document.querySelector<HTMLElement>('.van-cascader__close-icon, .van-popup__close-icon');
-    if (closeBtn) {
-      const r = closeBtn.getBoundingClientRect();
-      if (r.width > 4 && r.height > 4) closeBtn.click();
+  // 兜底关闭残留浮层（含 van-picker 超时未选出时的「取消」按钮），并等待选值后可能由 Vue watcher 延迟触发的级联接口全部静默
+  const closedPopup = await page.evaluate(() => {
+    const isVis = (el: Element | null): el is HTMLElement => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+    };
+    const cancelOrClose = Array.from(
+      document.querySelectorAll<HTMLElement>('.van-picker__cancel, .van-cascader__close-icon, .van-popup__close-icon'),
+    ).find(isVis);
+    if (cancelOrClose) {
+      cancelOrClose.click();
+      return true;
     }
+    return false;
   });
-  await sleepWithAbort(200, signal);
+  await sleepWithAbort(closedPopup ? 300 : 200, signal);
   await session.waitForBusinessApisIdle({ signal, settleMs: 500, maxWaitMs: 10_000 });
   return lastNote;
 }
@@ -619,8 +631,16 @@ export async function fillEmptyPickersAndInputs(
         if (onAction) await onAction(`已选择「${nextPicker.label}」= ${selectedValue}`);
       } else {
         failedInPass += 1;
-        if (onLog) onLog('warn', `[Picker] 未选出「${nextPicker.label}」（${lastPickerNote}）`);
-        if (onAction) await onAction(`未选出「${nextPicker.label}」（${lastPickerNote}）`);
+        const failedApis = /loading/.test(lastPickerNote) ? session.getRecentFailedApis(120_000) : [];
+        const apiHint =
+          failedApis.length > 0
+            ? `；关联上游异常接口：${failedApis
+                .slice(-2)
+                .map(a => `${a.method} ${a.path} -> HTTP ${a.status || 'ERR'}`)
+                .join('，')}`
+            : '';
+        if (onLog) onLog('warn', `[Picker] 未选出「${nextPicker.label}」（${lastPickerNote}${apiHint}）`);
+        if (onAction) await onAction(`未选出「${nextPicker.label}」（${lastPickerNote}${apiHint}）`);
       }
     }
 

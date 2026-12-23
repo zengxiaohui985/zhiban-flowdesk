@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Request } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Request, type Response } from 'playwright-core';
 import type { LoginEnv } from '@zhiban/contracts';
-import { IPHONE17_UA, VIEWPORT, isApiTrafficUrl } from './rules.ts';
+import { IPHONE17_UA, VIEWPORT, isApiTrafficUrl, toShortApiPath } from './rules.ts';
 
 const CHROME_CANDIDATES_MAC = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -82,6 +82,13 @@ export type BrowserInteractInput = {
   key?: string;
 };
 
+export type FailedBusinessApi = {
+  method: string;
+  path: string;
+  status: number;
+  at: number;
+};
+
 export type BrowserRunSession = {
   page: Page;
   context: BrowserContext;
@@ -104,7 +111,9 @@ export type BrowserRunSession = {
     signal: AbortSignal;
     settleMs?: number;
     maxWaitMs?: number;
+    waitLoadingToast?: boolean;
   }) => Promise<{ waitedMs: number; drainedCount: number }>;
+  getRecentFailedApis: (sinceMs?: number) => FailedBusinessApi[];
   close: (opts?: { keepOpen?: boolean }) => Promise<void>;
 };
 
@@ -176,10 +185,29 @@ export async function acquireBrowserSession(options: {
 
   // 会话级在途业务接口追踪：捕获跨动作/级联链式触发的异步接口（如 jsLinkage -> area/query）
   const sessionInFlight = new Set<Request>();
+  const sessionFailedApis: FailedBusinessApi[] = [];
   let sessionLastApiDoneAt = Date.now();
+  const recordFailedApi = (method: string, url: string, status: number) => {
+    sessionFailedApis.push({
+      method: method.toUpperCase(),
+      path: toShortApiPath(url),
+      status,
+      at: Date.now(),
+    });
+    if (sessionFailedApis.length > 15) {
+      sessionFailedApis.splice(0, sessionFailedApis.length - 15);
+    }
+  };
   const onSessionReq = (req: Request) => {
     if (isApiTrafficUrl(req.url(), req.resourceType())) {
       sessionInFlight.add(req);
+    }
+  };
+  const onSessionResp = (resp: Response) => {
+    const req = resp.request();
+    if (!isApiTrafficUrl(resp.url(), req.resourceType())) return;
+    if (resp.status() >= 400) {
+      recordFailedApi(req.method(), resp.url(), resp.status());
     }
   };
   const onSessionDone = (req: Request) => {
@@ -187,9 +215,16 @@ export async function acquireBrowserSession(options: {
       sessionLastApiDoneAt = Date.now();
     }
   };
+  const onSessionFailed = (req: Request) => {
+    if (sessionInFlight.delete(req)) {
+      sessionLastApiDoneAt = Date.now();
+      recordFailedApi(req.method(), req.url(), 0);
+    }
+  };
   page.on('request', onSessionReq);
+  page.on('response', onSessionResp);
   page.on('requestfinished', onSessionDone);
-  page.on('requestfailed', onSessionDone);
+  page.on('requestfailed', onSessionFailed);
 
   const captureJpeg = async (): Promise<Buffer | null> => {
     try {
@@ -261,6 +296,55 @@ export async function acquireBrowserSession(options: {
     await page.touchscreen.tap(tx, ty);
   };
 
+  const hasVisibleLoadingToast = async (): Promise<boolean> => {
+    try {
+      return await page.evaluate(() => {
+        const isVis = (el: Element | null): el is HTMLElement => {
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+        };
+        return Array.from(document.querySelectorAll('.van-toast--loading')).some(isVis);
+      });
+    } catch {
+      return false;
+    }
+  };
+
+  const waitForBusinessApisIdle = async (opts: {
+    signal: AbortSignal;
+    settleMs?: number;
+    maxWaitMs?: number;
+    waitLoadingToast?: boolean;
+  }): Promise<{ waitedMs: number; drainedCount: number }> => {
+    const { signal, settleMs = 450, maxWaitMs = 10_000, waitLoadingToast = true } = opts;
+    const startAt = Date.now();
+    let drainedCount = 0;
+    const initialSize = sessionInFlight.size;
+
+    // 即使当前 sessionInFlight 为 0，只要距离上一个接口结束还不足 settleMs，
+    // 或者页面仍在显示加载 Toast，就必须继续等待，避免 Vue watcher 链式级联接口被抢跑。
+    const isAlreadySettled =
+      sessionInFlight.size === 0 &&
+      Date.now() - sessionLastApiDoneAt >= settleMs &&
+      (!waitLoadingToast || !(await hasVisibleLoadingToast()));
+    if (isAlreadySettled) {
+      return { waitedMs: 0, drainedCount: 0 };
+    }
+
+    while (Date.now() - startAt < maxWaitMs) {
+      await sleepWithAbort(100, signal);
+      if (sessionInFlight.size === 0 && Date.now() - sessionLastApiDoneAt >= settleMs) {
+        if (!waitLoadingToast || !(await hasVisibleLoadingToast())) {
+          drainedCount = Math.max(initialSize, 1);
+          break;
+        }
+      }
+    }
+    return { waitedMs: Date.now() - startAt, drainedCount };
+  };
+
   const navigateAndWait = async (url: string, signal: AbortSignal, waitMs = 1200): Promise<void> => {
     if (signal.aborted) throw new Error('任务已手动终止');
     try {
@@ -269,7 +353,12 @@ export async function acquireBrowserSession(options: {
       if (signal.aborted) throw new Error('任务已手动终止');
       throw err;
     }
-    await sleepWithAbort(waitMs, signal);
+    await sleepWithAbort(Math.min(waitMs, 700), signal);
+    await waitForBusinessApisIdle({ signal, settleMs: 450, maxWaitMs: 12_000 });
+    const remaining = waitMs - 700;
+    if (remaining > 0) {
+      await sleepWithAbort(Math.min(remaining, 500), signal);
+    }
   };
 
   const loginWithUserId = async (origin: string, userId: string, signal: AbortSignal): Promise<void> => {
@@ -284,26 +373,9 @@ export async function acquireBrowserSession(options: {
     await navigateAndWait(ssoUrl, signal, 1400);
   };
 
-  const waitForBusinessApisIdle = async (opts: {
-    signal: AbortSignal;
-    settleMs?: number;
-    maxWaitMs?: number;
-  }): Promise<{ waitedMs: number; drainedCount: number }> => {
-    const { signal, settleMs = 450, maxWaitMs = 10_000 } = opts;
-    const startAt = Date.now();
-    let drainedCount = 0;
-    if (sessionInFlight.size === 0) {
-      return { waitedMs: 0, drainedCount: 0 };
-    }
-    const initialSize = sessionInFlight.size;
-    while (Date.now() - startAt < maxWaitMs) {
-      await sleepWithAbort(100, signal);
-      if (sessionInFlight.size === 0 && Date.now() - sessionLastApiDoneAt >= settleMs) {
-        drainedCount = initialSize;
-        break;
-      }
-    }
-    return { waitedMs: Date.now() - startAt, drainedCount };
+  const getRecentFailedApis = (sinceMs = 120_000): FailedBusinessApi[] => {
+    const cutoff = Date.now() - sinceMs;
+    return sessionFailedApis.filter(item => item.at >= cutoff);
   };
 
   const runActionAndWaitForApis = async <T>(opts: {
@@ -378,11 +450,13 @@ export async function acquireBrowserSession(options: {
     loginWithUserId,
     runActionAndWaitForApis,
     waitForBusinessApisIdle,
+    getRecentFailedApis,
     async close(closeOpts?: { keepOpen?: boolean }) {
       if (closeOpts?.keepOpen) return;
       page.off('request', onSessionReq);
+      page.off('response', onSessionResp);
       page.off('requestfinished', onSessionDone);
-      page.off('requestfailed', onSessionDone);
+      page.off('requestfailed', onSessionFailed);
       try {
         await cdp.detach();
       } catch {
